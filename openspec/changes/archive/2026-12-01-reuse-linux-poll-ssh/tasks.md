@@ -9,8 +9,4 @@
 
 - [x] 2.1 Run the Wattline suite, OpenSpec strict and Git diff checks. Record the actual baseline, evidence and remaining limits for patch-based handoff. [Verification](verification.md)
 - [x] 2.2 Complete independent AN-257 review and record its result. [Verification](verification.md#independent-review)
-- [ ] 2.3 Integrate the reviewed change and verify the resulting main SHA when authorized.
-
-## Workflow follow-up
-
-- Keep the change active for independent review. Sync and archive only after the repository review requirements are met.
+- [x] 2.3 Integrate the reviewed change and verify the resulting main SHA. [Verification](verification.md#main-integration)

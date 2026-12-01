@@ -4,15 +4,16 @@ At checkout, `git rev-parse HEAD origin/main` and `git ls-remote --exit-code ori
 
 ## Isolated OpenSSH
 
-From the repository root, build and run the throwaway Linux fixture. The verification container has only loopback networking. It loads the checked-out source and creates disposable test keys, configuration, Linux probe data, and Wattline history inside the container.
+From the repository root, build and run the throwaway Linux fixture. The verification container has only loopback networking. It loads the checked-out source and creates disposable test keys, configuration, Linux probe data, and Wattline history inside the container. The commands below use the fixture's archived path. The original runs used the active change directory.
 
 ~~~sh
+fixture_dir=openspec/changes/archive/2026-12-01-reuse-linux-poll-ssh
 docker build --tag wattline-an258-ssh \
-  --file openspec/changes/reuse-linux-poll-ssh/ssh-fixture.Dockerfile .
+  --file "$fixture_dir/ssh-fixture.Dockerfile" .
 docker run --rm --network none \
   --mount "type=bind,source=$PWD,target=/wattline,readonly" \
   -e PYTHONPATH=/wattline wattline-an258-ssh \
-  python openspec/changes/reuse-linux-poll-ssh/verify-ssh-polling.py --interval 10
+  python "$fixture_dir/verify-ssh-polling.py" --interval 10
 ~~~
 
 The image build and the 10-second run exited 0 on Debian linux/arm64. Output from that run follows.
@@ -36,7 +37,7 @@ The fixture used the normal sampler and Linux host probe with CPU, memory, and s
 .venv/bin/python -m pytest -q
 node --check wattline/static/monitor.js
 .venv/bin/python -m py_compile wattline/transport.py wattline/service.py \
-  openspec/changes/reuse-linux-poll-ssh/verify-ssh-polling.py
+  openspec/changes/archive/2026-12-01-reuse-linux-poll-ssh/verify-ssh-polling.py
 OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 validate reuse-linux-poll-ssh --strict
 git diff --check
 git diff --cached --check
@@ -53,3 +54,7 @@ The live test used Linux loopback and synthetic CPU, memory, and system inputs. 
 Reviewer-DeepSeek (DeepSeek 4.1 Flash) passed AN-257 against the independently replayed implementation tree `bcb5fe10c2e37c2559a49c85dae9f1b316499164`. The reviewer reran all 97 tests, OpenSpec strict validation, and isolated OpenSSH at 10-second and 2-second intervals. An additional six-sample, 50-second run observed one TCP source port, one public-key login, and zero server disconnect messages during sampling. The review found a nonblocking description that overstated how process waiting relates to output pipes. Integration corrected the wording in the design and source comment. The implementation behavior is identical to the reviewed tree.
 
 Mika independently reran all 97 tests, OpenSpec strict validation and the isolated OpenSSH fixture at 2-second intervals. The fixture observed one login for three default-config samples and three logins with explicit opt-out. Timeout recovery, strict host-key rejection after disconnect, and shutdown, disable and removal cleanup passed. The five-minute connection renewal was covered with an accelerated unit test.
+
+## Main integration
+
+The reviewed implementation was integrated as `0f2f400aa29e7d3ea26c85ae124e63e8695ec681` on 2026-12-01. A fast-forward push succeeded and `git ls-remote --exit-code origin refs/heads/main` returned that exact SHA. The publishable commit omits an internal endpoint label from the review artifacts. OpenSpec strict validation passed for the active change and all 12 main specs after syncing the machine-registry requirement.

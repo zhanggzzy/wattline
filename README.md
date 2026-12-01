@@ -33,6 +33,27 @@ pre-upgrade data backup if Windows registrations were created.
 
 Daily history maintenance runs at 03:00 in the configured archive_timezone (UTC by default). The [example configuration](config.example.json) can be copied and customized locally.
 
+### Reuse SSH connections for Linux polling
+
+Wattline defaults to reusing OpenSSH connections for scheduled collection from
+Linux SSH machines without a Wattline fingerprint pin. Existing configurations
+use this default without a new field. The account running Wattline needs
+working public-key login and an already trusted OpenSSH host key. Wattline
+checks the machine ID and boot evidence on every poll.
+
+Wattline uses private sockets for each sampler. A master closes after 30 seconds
+idle, and sustained sampling renews the connection after five minutes. Polls
+spaced farther apart may each open a new connection. Changes to OpenSSH trust
+or credentials take effect at the next handshake. Restart Wattline to apply
+them sooner. The server can still log a session for every poll.
+If Wattline cannot prepare a private socket, polling can continue with a fresh
+verified connection. A failed poll can recover on the next scheduled round.
+
+Set the top-level `"ssh_poll_reuse": false` in the configuration file and restart
+Wattline to use a new verified connection for each poll. Enrollment, identity
+checks, pinned Linux nodes and Windows nodes use separate SSH handshakes.
+Remove the setting before reverting to a release that predates it.
+
 ## Tests
 
 ~~~sh

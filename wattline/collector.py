@@ -6,7 +6,7 @@ import re
 import sys
 
 from . import host_probe, windows
-from .transport import TransportError, command, ssh_command
+from .transport import SSH_NO_MULTIPLEXING, TransportError, command, ssh_command
 from .config import HOST_KEY
 
 
@@ -46,7 +46,7 @@ class Collector:
         if user:
             argv[1:1] = ['-l', user]
         if inspect_key or canonical_key or target_os == 'windows':
-            argv[1:1] = ['-v', '-oFingerprintHash=sha256', '-oControlMaster=no', '-oControlPath=none']
+            argv[1:1] = ['-v', '-oFingerprintHash=sha256', *SSH_NO_MULTIPLEXING]
         if canonical_key:
             argv[1:1] = ['-oHostKeyAlgorithms=ssh-ed25519']
         return argv
@@ -88,7 +88,7 @@ class Collector:
         except (TransportError, OSError, TypeError, ValueError, AttributeError) as error:
             raise CollectionError('unknown', '无法运行探测或解析宿主响应') from error
 
-    async def __call__(self, machine, *, ssh_host_key=None):
+    async def __call__(self, machine, *, ssh_host_key=None, polling_ssh_options=()):
         options = machine.model_dump(mode='json', exclude_none=True, include={
             'mode', 'expected_host_id', 'expected_gpu_count', 'host_proc', 'host_machine_id',
             'idle_memory_tolerance_mib',
@@ -100,6 +100,9 @@ class Collector:
         if timeout is not None:
             argv = self.ssh(machine.ssh_alias, machine.ssh_user, args, timeout,
                             canonical_key=ssh_host_key is not None, target_os=machine.target_os)
+            if machine.target_os == 'linux' and ssh_host_key is None:
+                ssh_options = polling_ssh_options if self.config.ssh_poll_reuse else ()
+                argv[-2:-2] = ssh_options or SSH_NO_MULTIPLEXING
         else:
             argv = [sys.executable, *args]
         data, stderr = await self.probe(argv, options, timeout, machine.target_os)

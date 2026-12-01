@@ -226,6 +226,7 @@ class Config(BaseModel):
     stale_seconds: float = Field(default=30, ge=2, le=900)
     timeout_seconds: float = Field(default=12, gt=0, le=120)
     gpu_timeout_seconds: float = Field(default=6, gt=0, le=60)
+    ssh_poll_reuse: bool = Field(default=True, strict=True)
     concurrency: int = Field(default=4, ge=1, le=32)
     viewer_username: str = Field(default='monitor', pattern=r'^[a-zA-Z0-9_.-]{1,80}$')
     viewer_password_file: Path | None = None

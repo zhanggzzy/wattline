@@ -40,13 +40,12 @@ async def test_only_eligible_scheduled_probes_use_private_options(tmp_path):
 
     config = Config(data_dir=tmp_path)
     collector = Collector(config, run)
-    opted_out = Collector(config.model_copy(update={'ssh_poll_reuse': False}), run)
     machine = Machine(id='linux', mode='ssh', ssh_alias='example', ssh_user='fixture',
                       expected_host_id=HOST_ID)
     options = ['-oControlMaster=auto', '-S', '/tmp/private/%C']
     await collector(machine, polling_ssh_options=options)
     await collector(machine, ssh_host_key=HOST_KEY, polling_ssh_options=options)
-    await opted_out(machine, polling_ssh_options=options)
+    await collector(machine)
     await collector.identify(machine.ssh_alias, machine.ssh_user, machine.connect_timeout)
     default, pinned, disabled, identity = calls
     assert default[-5:-2] == options and default[1:3] == ['-l', 'fixture']

@@ -101,8 +101,8 @@ class Collector:
             argv = self.ssh(machine.ssh_alias, machine.ssh_user, args, timeout,
                             canonical_key=ssh_host_key is not None, target_os=machine.target_os)
             if machine.target_os == 'linux' and ssh_host_key is None:
-                ssh_options = polling_ssh_options if self.config.ssh_poll_reuse else ()
-                argv[-2:-2] = ssh_options or SSH_NO_MULTIPLEXING
+                # The scheduler supplies private options only when the effective policy allows reuse.
+                argv[-2:-2] = polling_ssh_options or SSH_NO_MULTIPLEXING
         else:
             argv = [sys.executable, *args]
         data, stderr = await self.probe(argv, options, timeout, machine.target_os)

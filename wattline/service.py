@@ -131,6 +131,9 @@ class Monitor:
         self.clusters = {}
         self.locations = {}
         self.global_idle_override = None
+        self.ssh_poll_reuse_override = None
+        self.configuration_revision = uuid.uuid4().hex
+        self.polling_ssh = {}
         self.resource_order = {}
         self.storage_adapters = dict(storage_adapters or {})
         self.storage_latest = {}
@@ -190,7 +193,7 @@ class Monitor:
         self.shared_users, self.storage = await self.write(self.history.load_resources)
         self.storage_last_seen = await self.write(self.history.storage_success_times, self.clock())
         self.rooms, self.clusters, self.locations, self.resource_order = await self.write(self.history.load_groups)
-        self.global_idle_override = await self.write(self.history.global_idle_tolerance)
+        self.global_idle_override, self.ssh_poll_reuse_override = await self.write(self.history.global_configuration)
         self.ssh_pins = pins
         linux_keys = [node.history_key for node in machines.values() if node.target_os == 'linux']
         evidence = await self.write(self.history.source_observations, linux_keys, self.clock())
@@ -921,15 +924,26 @@ class Monitor:
 
     async def run(self, machine):
         polling_ssh = None
-        if (self.config.ssh_poll_reuse and machine.mode == 'ssh' and machine.target_os == 'linux'
+        if (machine.mode == 'ssh' and machine.target_os == 'linux'
                 and machine.history_key not in self.ssh_pins
                 and isinstance(self.collector, Collector)):
-            polling_ssh = PollingSSH(self.collector.run)
+            self.polling_ssh[machine.id] = polling_ssh = PollingSSH(self.collector.run)
         try:
             await self.sample_machine(machine, polling_ssh)
         finally:
             if polling_ssh is not None:
-                await polling_ssh.close()
+                await polling_ssh.retire()
+                self.polling_ssh.pop(machine.id)
+
+    async def observe_scheduled(self, machine, polling_ssh):
+        if polling_ssh is None or not self.ssh_poll_reuse_configuration()['effective']:
+            return await self.observe(machine)
+        async with polling_ssh.sample_lock:
+            active = polling_ssh if self.ssh_poll_reuse_configuration()['effective'] else None
+            snapshot = await self.observe(machine, active)
+            if active is not None and snapshot['metrics'] is None:
+                await active.close()
+            return snapshot
 
     async def sample_machine(self, machine, polling_ssh):
         interval = self.interval(machine)
@@ -939,9 +953,7 @@ class Monitor:
             await self.sleep(max(0, next_due-self.monotonic()))
             async with self.slots:
                 machine = self.machines[machine.id]
-                snapshot = await self.observe(machine, polling_ssh)
-            if polling_ssh is not None and snapshot['metrics'] is None:
-                await polling_ssh.close()
+                snapshot = await self.observe_scheduled(machine, polling_ssh)
             self.latest[machine.id] = snapshot
             try:
                 if not self.history_ok:
@@ -1114,6 +1126,15 @@ class Monitor:
         fallback = configuration_layer(DEFAULT_IDLE_MEMORY_TOLERANCE_MIB, 'default')
         return configuration_layer(self.global_idle_override, 'global', inherited=fallback)
 
+    def ssh_poll_reuse_configuration(self):
+        scope = 'file' if 'ssh_poll_reuse' in self.config.model_fields_set else 'default'
+        fallback = configuration_layer(self.config.ssh_poll_reuse, scope)
+        return configuration_layer(self.ssh_poll_reuse_override, 'global', inherited=fallback)
+
+    def global_configuration_metadata(self):
+        return {'ssh_poll_reuse_configuration':self.ssh_poll_reuse_configuration(),
+                'configuration_revision':self.configuration_revision}
+
     def room_idle_configuration(self, id):
         override = self.rooms[id]['idle_memory_tolerance_mib'] if id else None
         return configuration_layer(override, 'room', (id,), inherited=self.global_idle_configuration())
@@ -1140,15 +1161,34 @@ class Monitor:
                     selected_cluster_id=selected, cluster_conflict=conflict,
                     invalid_cluster_selection=selected is not None and selected not in candidates)
 
-    async def configure_global_idle(self, settings):
+    async def configure_global(self, settings):
         async with self.settings_lock:
             if not self.registry_loaded:
                 raise OSError('registry_unavailable')
+            if (settings.configuration_revision is not None
+                    and settings.configuration_revision != self.configuration_revision):
+                raise CollectionError('conflict', 'global_configuration_conflict')
+
+            previous = {'idle_memory_tolerance_mib':self.global_idle_override,
+                        'ssh_poll_reuse':self.ssh_poll_reuse_override}
+            requested = settings.model_dump(exclude_unset=True, exclude={'configuration_revision'})
+            changes = {field:value for field, value in requested.items() if value != previous[field]}
 
             async def save():
-                await self.write(self.history.save_global_idle_tolerance, settings.idle_memory_tolerance_mib)
-                self.global_idle_override = settings.idle_memory_tolerance_mib
-                return self.global_idle_configuration()
+                if changes:
+                    was_reusing = self.ssh_poll_reuse_configuration()['effective']
+                    await self.write(self.history.save_global_configuration, changes)
+                    saved = previous | changes
+                    self.global_idle_override = saved['idle_memory_tolerance_mib']
+                    self.ssh_poll_reuse_override = saved['ssh_poll_reuse']
+                    self.configuration_revision = uuid.uuid4().hex
+                    if was_reusing and not self.ssh_poll_reuse_configuration()['effective']:
+                        await asyncio.gather(*(polling.retire() for polling in self.polling_ssh.values()))
+
+                policy = self.global_idle_configuration()
+                if 'ssh_poll_reuse' in requested or settings.configuration_revision is not None:
+                    policy.update(self.global_configuration_metadata())
+                return policy
 
             return await wait_for_work(asyncio.create_task(save()))
 
@@ -1331,6 +1371,7 @@ class Monitor:
                 'resource_order':list(ordered), 'summary':summary,
                 'storage_adapters':sorted(self.storage_adapters),
                 'idle_memory_configuration':self.global_idle_configuration(),
+                **self.global_configuration_metadata(),
                 'machines':machines}
 
     async def group_series(self, kind, selected, metric, *, machine_view=False):

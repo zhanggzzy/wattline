@@ -274,13 +274,21 @@ class History:
             db.execute('DELETE FROM cluster_resources WHERE cluster=?', (id,))
             db.executemany('INSERT INTO cluster_resources VALUES (?,?)', ((id,key) for key in keys))
 
-    def global_idle_tolerance(self):
+    def global_configuration(self):
         with self.connect(read=True) as db:
-            return db.execute('SELECT idle_memory_tolerance_mib FROM global_configuration WHERE id=1').fetchone()[0]
+            idle, reuse = db.execute(
+                'SELECT idle_memory_tolerance_mib, ssh_poll_reuse FROM global_configuration WHERE id=1'
+            ).fetchone()
+        return idle, None if reuse is None else bool(reuse)
 
-    def save_global_idle_tolerance(self, value):
+    def save_global_configuration(self, changes):
         with self.connect() as db:
-            db.execute('UPDATE global_configuration SET idle_memory_tolerance_mib=? WHERE id=1', (value,))
+            if 'idle_memory_tolerance_mib' in changes:
+                db.execute('UPDATE global_configuration SET idle_memory_tolerance_mib=? WHERE id=1',
+                           (changes['idle_memory_tolerance_mib'],))
+            if 'ssh_poll_reuse' in changes:
+                db.execute('UPDATE global_configuration SET ssh_poll_reuse=? WHERE id=1',
+                           (changes['ssh_poll_reuse'],))
 
     def delete_group(self, kind, id):
         table = 'rooms' if kind == 'room' else 'clusters'

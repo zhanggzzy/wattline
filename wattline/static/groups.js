@@ -50,39 +50,75 @@ function globalConfigurationButton() {
   return `<button type="button" class="control" data-global-configuration ${configUnavailable() ? 'disabled' : ''}>${t('global_configuration')}</button>`;
 }
 
-function openGlobalConfiguration() {
-  const form = byId('global-configuration-form');
+function populateGlobalConfiguration(form) {
   const policy = state.snapshot.idle_memory_configuration;
   initializeTolerance(form.elements.idle_memory_tolerance_mib, policy);
   byId('global-configuration-summary').textContent = configurationSummary(policy);
+  form.dataset.configurationRevision = state.snapshot.configuration_revision ?? '';
+  const reuse = state.snapshot.ssh_poll_reuse_configuration;
+  byId('ssh-poll-reuse-configuration').hidden = !reuse;
+  if (reuse) {
+    const select = form.elements.ssh_poll_reuse;
+    select.value = select.dataset.savedValue = reuse.override == null ? '' : String(reuse.override);
+    const source = {global:'configuration_source_website', file:'configuration_source_file',
+      default:'configuration_source_default'}[reuse.source.scope];
+    byId('ssh-poll-reuse-summary').textContent = t('configuration_effective', {
+      value:t(reuse.effective ? 'ssh_poll_reuse_enabled' : 'ssh_poll_reuse_disabled'),
+      source:t(source)
+    });
+  }
+}
+
+function openGlobalConfiguration() {
+  populateGlobalConfiguration(byId('global-configuration-form'));
   byId('global-configuration-error').hidden = true;
   byId('global-configuration-dialog').showModal();
 }
 
 async function saveGlobalConfiguration(event) {
   event.preventDefault();
-  const field = event.currentTarget.elements.idle_memory_tolerance_mib;
+  const form = event.currentTarget;
+  const {idle_memory_tolerance_mib:field, ssh_poll_reuse:select} = form.elements;
   const dialog = byId('global-configuration-dialog');
   const save = byId('global-configuration-save');
   const cancel = byId('global-configuration-cancel');
   const error = byId('global-configuration-error');
   if (save.disabled) return;
-  const body = {[field.name]:field.value === '' ? null : field.valueAsNumber};
-  save.disabled = cancel.disabled = field.disabled = true;
+  const body = {};
+  includeToleranceChange(body, field);
+  const revision = form.dataset.configurationRevision;
+  if (revision && select.value !== select.dataset.savedValue) {
+    body[select.name] = select.value === '' ? null : select.value === 'true';
+  }
+  if (!Object.keys(body).length) {
+    dialog.close();
+    return;
+  }
+  if (revision) body.configuration_revision = revision;
+  save.disabled = cancel.disabled = field.disabled = select.disabled = true;
   setButtonLabel(save, 'saving');
   error.hidden = true;
   try {
     const response = await fetch('/api/configuration', {method:'PUT', headers:{'Content-Type':'application/json'},
       body:JSON.stringify(body)});
+    if (response.status === 409) {
+      await refreshWorkspace();
+      populateGlobalConfiguration(form);
+      error.textContent = t('global_configuration_conflict');
+      error.hidden = false;
+      return;
+    }
     if (!response.ok) throw new Error(t('configuration_save_failed'));
-    state.snapshot.idle_memory_configuration = await response.json();
+    const {configuration_revision, ssh_poll_reuse_configuration, ...idle} = await response.json();
+    state.snapshot.idle_memory_configuration = idle;
+    if (configuration_revision) Object.assign(state.snapshot, {configuration_revision, ssh_poll_reuse_configuration});
     dialog.close();
-    await refreshWorkspace();
+    void refreshWorkspace().catch(() => {});
   } catch {
     error.textContent = t('configuration_save_failed');
     error.hidden = false;
   } finally {
-    save.disabled = cancel.disabled = field.disabled = false;
+    save.disabled = cancel.disabled = field.disabled = select.disabled = false;
     setButtonLabel(save, 'save');
   }
 }

@@ -59,8 +59,9 @@ def create_app(config, *, monitor=None):
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):
         errors = error.errors()
-        if any(item['loc'] == ('body', 'idle_memory_tolerance_mib') for item in errors):
-            # An invalid tolerance can contain non-finite values that JSON cannot echo.
+        if (request.url.path == '/api/configuration'
+                or any(item['loc'] == ('body', 'idle_memory_tolerance_mib') for item in errors)):
+            # Invalid settings can contain non-finite values that JSON cannot echo.
             error = RequestValidationError([{key: value for key, value in item.items() if key != 'input'}
                                             for item in errors])
         return await request_validation_exception_handler(request, error)
@@ -272,7 +273,7 @@ def create_app(config, *, monitor=None):
 
     @app.put('/api/configuration', dependencies=[Depends(same_origin_json)])
     async def global_configuration(body: GlobalConfiguration):
-        return await group_mutation(service.configure_global_idle, body)
+        return await group_mutation(service.configure_global, body)
 
     @app.post('/api/rooms', status_code=201, dependencies=[Depends(same_origin_json)])
     async def add_room(body: RoomSettings):

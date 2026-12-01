@@ -213,6 +213,16 @@
       <p id="global-configuration-help" data-i18n="configuration_global_clear">留空可恢复内置默认值。</p>
       <p id="global-configuration-summary"></p>
     </section>
+    <section id="ssh-poll-reuse-configuration" class="configuration-section" hidden>
+      <label><span data-i18n="ssh_poll_reuse">SSH 巡检连接复用</span>
+        <select name="ssh_poll_reuse" aria-describedby="ssh-poll-reuse-summary">
+          <option value="" data-i18n="ssh_poll_reuse_inherit">使用配置文件设置</option>
+          <option value="true" data-i18n="ssh_poll_reuse_enabled">开启</option>
+          <option value="false" data-i18n="ssh_poll_reuse_disabled">关闭</option>
+        </select>
+      </label>
+      <p id="ssh-poll-reuse-summary"></p>
+    </section>
     <p id="global-configuration-error" class="form-error" role="alert" hidden></p>
     <div class="dialog-actions"><button id="global-configuration-cancel" type="button" class="control" data-i18n="cancel">取消</button>
       <button id="global-configuration-save" type="submit" class="control primary-control" data-i18n="save">保存</button></div>

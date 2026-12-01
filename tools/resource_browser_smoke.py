@@ -465,6 +465,8 @@ def check_layered_configuration(browser):
             page.get_by_role('button',name='全局配置').click()
             expect(global_dialog.locator(field_selector)).to_have_value('')
             expect(global_dialog.locator('#global-configuration-summary')).to_contain_text('256 MiB')
+            expect(global_dialog.locator('[name=ssh_poll_reuse]')).to_have_value('')
+            expect(global_dialog.locator('#ssh-poll-reuse-summary')).to_have_text('生效值 开启（来源：内置默认值）')
             global_dialog.locator(field_selector).fill('384')
             page.locator('#global-configuration-save').click()
             expect(global_dialog).to_be_hidden()
@@ -532,6 +534,104 @@ def check_layered_configuration(browser):
             page.close()
 
 
+def check_ssh_polling_configuration(browser):
+    configuration = '/api/configuration'
+    with TemporaryDirectory() as directory:
+        config = Config(data_dir=Path(directory), ssh_poll_reuse=False)
+        monitor = Monitor(config)
+        with TestClient(create_app(config, monitor=monitor), base_url=ORIGIN) as client:
+            page, errors = open_api_page(browser, client)
+            page.set_viewport_size({'width':390,'height':844})
+            entry = page.get_by_role('button', name='全局配置')
+            dialog = page.locator('#global-configuration-dialog')
+            select = dialog.get_by_label('SSH 巡检连接复用')
+            summary = dialog.locator('#ssh-poll-reuse-summary')
+            save = dialog.get_by_role('button', name='保存')
+            error = dialog.get_by_role('alert')
+
+            entry.click()
+            expect(select).to_have_value('')
+            expect(select.locator('option')).to_have_text(['使用配置文件设置','开启','关闭'])
+            expect(summary).to_have_text('生效值 关闭（来源：配置文件）')
+            select.select_option('true')
+            dialog.get_by_role('button', name='取消').click()
+            entry.click()
+            expect(select).to_have_value('')
+            assert client.get('/api/snapshot').json()['ssh_poll_reuse_configuration']['override'] is None
+
+            select.select_option('true')
+            with page.expect_response(lambda response: response.url.endswith(configuration)) as saved:
+                save.click()
+            assert saved.value.status == 200
+            assert set(saved.value.request.post_data_json) == {'ssh_poll_reuse','configuration_revision'}
+            expect(dialog).to_be_hidden()
+            page.reload()
+            entry.click()
+            expect(select).to_have_value('true')
+            expect(summary).to_have_text('生效值 开启（来源：页面全局配置）')
+            assert dialog.evaluate('dialog => dialog.scrollWidth <= dialog.clientWidth')
+            dialog.screenshot(path=OUT/'an261-ssh-configuration-zh.png')
+
+            client.put(configuration, json={'idle_memory_tolerance_mib':448}).raise_for_status()
+            select.select_option('')
+            with page.expect_response(lambda response: response.url.endswith(configuration)) as stale:
+                save.click()
+            assert stale.value.status == 409
+            expect(error).to_contain_text('已加载最新设置')
+            expect(select).to_have_value('true')
+            expect(dialog.locator('[name=idle_memory_tolerance_mib]')).to_have_value('448')
+
+            with monitor.history.connect() as db:
+                db.execute("""CREATE TRIGGER reject_ssh_browser BEFORE UPDATE OF ssh_poll_reuse ON global_configuration
+                              BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
+            select.select_option('')
+            with page.expect_response(lambda response: response.url.endswith(configuration)) as failed:
+                save.click()
+            assert failed.value.status == 503
+            expect(error).to_contain_text('配置保存失败')
+            expect(select).to_have_value('')
+            expect(summary).to_have_text('生效值 开启（来源：页面全局配置）')
+            with monitor.history.connect() as db:
+                db.execute('DROP TRIGGER reject_ssh_browser')
+            assert not errors, errors
+            page.close()
+
+        # Re-enter the API lifespan against the same database, then clear the override from the browser.
+        with TestClient(create_app(config), base_url=ORIGIN) as client:
+            page, errors = open_api_page(browser, client)
+            page.locator('#locale-select').select_option('en')
+            entry = page.get_by_role('button', name='Global configuration')
+            dialog = page.locator('#global-configuration-dialog')
+            select = dialog.get_by_label('SSH polling connection reuse')
+            summary = dialog.locator('#ssh-poll-reuse-summary')
+            entry.click()
+            expect(select).to_have_value('true')
+            expect(select.locator('option')).to_have_text(['Use configuration file setting','Enabled','Disabled'])
+            expect(summary).to_have_text('Effective: Enabled (source: Global configuration page)')
+            select.select_option('')
+            with page.expect_response(lambda response: response.url.endswith(configuration)) as inherited:
+                dialog.get_by_role('button', name='Save').click()
+            assert inherited.value.status == 200 and inherited.value.request.post_data_json['ssh_poll_reuse'] is None
+            expect(dialog).to_be_hidden()
+            page.reload()
+            entry.click()
+            expect(select).to_have_value('')
+            expect(summary).to_have_text('Effective: Disabled (source: Configuration file)')
+            expect(dialog.locator('[name=idle_memory_tolerance_mib]')).to_have_value('448')
+            dialog.screenshot(path=OUT/'an261-ssh-configuration-en.png')
+
+            select.select_option('false')
+            with page.expect_response(lambda response: response.url.endswith(configuration)) as disabled:
+                dialog.get_by_role('button', name='Save').click()
+            assert disabled.value.status == 200 and disabled.value.request.post_data_json['ssh_poll_reuse'] is False
+            expect(dialog).to_be_hidden()
+            entry.click()
+            expect(select).to_have_value('false')
+            expect(summary).to_have_text('Effective: Disabled (source: Global configuration page)')
+            assert not errors, errors
+            page.close()
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser')
@@ -542,6 +642,8 @@ if __name__ == '__main__':
         check_machine_sources(browser)
         check_resources(browser)
         check_layered_configuration(browser)
+        check_ssh_polling_configuration(browser)
         browser.close()
     print('PASS: three overview cards, deduplicated current and rated GPU power, verified machine and container source views, independent coverage, storage enrollment, synthetic capacity, persisted alerts, room/cluster management and navigation, '
           '24-hour chart samples and coverage, keyboard tabs and sorting, filters, narrow layout, persistent sidebar modes, projected memberships, and localized layered configuration with explicit deletion confirmation')
+    print('PASS: localized SSH polling configuration, cancel, save, reload, stale edit, failed save, service restart, and restoration of JSON inheritance')

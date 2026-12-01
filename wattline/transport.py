@@ -82,6 +82,7 @@ class PollingSSH:
 
     def __init__(self, run):
         self.run = run
+        self.sample_lock = asyncio.Lock()
         self.directory = None
         self.renew_at = 0
         self.available = True
@@ -121,6 +122,10 @@ class PollingSSH:
         except OSError:
             log.warning('Unable to clean up a private SSH control directory for a Wattline sampler')
         self.directory = None
+
+    async def retire(self):
+        async with self.sample_lock:
+            await self.close()
 
 
 def valid_ssh_destination(value):

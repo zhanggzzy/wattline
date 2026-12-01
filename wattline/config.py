@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from .transport import DEFAULT_SSH_CONNECT_TIMEOUT, valid_ssh_destination
 
@@ -21,7 +21,15 @@ IdleMemoryTolerance = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=T
 
 class GlobalConfiguration(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    idle_memory_tolerance_mib: IdleMemoryTolerance | None
+    idle_memory_tolerance_mib: IdleMemoryTolerance | None = None
+    ssh_poll_reuse: StrictBool | None = None
+    configuration_revision: str | None = Field(default=None, pattern=r'^[a-f0-9]{32}$')
+
+    @model_validator(mode='after')
+    def validate_changes(self):
+        if not self.model_fields_set & {'idle_memory_tolerance_mib', 'ssh_poll_reuse'}:
+            raise ValueError('至少提供一项全局配置')
+        return self
 
 
 class AliasUpdate(BaseModel):
@@ -226,7 +234,7 @@ class Config(BaseModel):
     stale_seconds: float = Field(default=30, ge=2, le=900)
     timeout_seconds: float = Field(default=12, gt=0, le=120)
     gpu_timeout_seconds: float = Field(default=6, gt=0, le=60)
-    ssh_poll_reuse: bool = Field(default=True, strict=True)
+    ssh_poll_reuse: StrictBool = True
     concurrency: int = Field(default=4, ge=1, le=32)
     viewer_username: str = Field(default='monitor', pattern=r'^[a-zA-Z0-9_.-]{1,80}$')
     viewer_password_file: Path | None = None

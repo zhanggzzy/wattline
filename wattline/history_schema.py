@@ -6,7 +6,7 @@ from .groups import GROUP_SCHEMA
 from .resources import RESOURCE_SCHEMA
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 GPU_DESCRIPTOR_FIELDS = ('index','name','bus_id','memory_total_mib')
 GPU_SAMPLE_FIELDS = ('utilization_percent','memory_used_mib','temperature_c','power_w',
                      'power_kind','power_limit_w','state','process_visibility')
@@ -57,7 +57,7 @@ def prepare_schema(db):
     version = db.execute('PRAGMA user_version').fetchone()[0]
     if version == SCHEMA_VERSION:
         return
-    if version not in (0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+    if version not in (0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
         raise sqlite3.DatabaseError('监控历史库版本不受支持')
     db.execute('BEGIN IMMEDIATE')
     if version == 0:
@@ -98,6 +98,9 @@ def prepare_schema(db):
         db.execute("""CREATE TABLE machine_observations (
             machine TEXT PRIMARY KEY, boot TEXT, scope TEXT NOT NULL, container_id TEXT,
             at INTEGER NOT NULL) WITHOUT ROWID""")
+    if version < 13:
+        db.execute("""ALTER TABLE global_configuration ADD COLUMN ssh_poll_reuse INTEGER
+                      CHECK(ssh_poll_reuse IN (0, 1))""")
     db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 
 

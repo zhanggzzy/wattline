@@ -49,10 +49,25 @@ them sooner. The server can still log a session for every poll.
 If Wattline cannot prepare a private socket, polling can continue with a fresh
 verified connection. A failed poll can recover on the next scheduled round.
 
-Set the top-level `"ssh_poll_reuse": false` in the configuration file and restart
-Wattline to use a new verified connection for each poll. Enrollment, identity
-checks, pinned Linux nodes and Windows nodes use separate SSH handshakes.
-Remove the setting before reverting to a release that predates it.
+Open **全局配置 / Global configuration** to manage SSH polling connection
+reuse. Choose **使用配置文件设置 / Use configuration file setting**,
+**开启 / Enabled**, or **关闭 / Disabled**. The dialog shows the saved effective
+value and its source. An explicit page setting is stored in SQLite and takes
+precedence over the top-level `ssh_poll_reuse` in the startup JSON. The inherit
+choice clears the page override. It keeps an existing JSON `false` disabled
+and uses the built-in enabled default when JSON omits the setting.
+
+Saving from the page applies immediately without restarting Wattline. Disabling
+waits for any current reused probes to finish, closes their private connections,
+and uses a new verified connection for each later poll. Editing the JSON file
+still requires restarting Wattline, and it takes effect for reuse when the page
+inherits. Enrollment, identity checks, pinned Linux nodes and Windows nodes use
+separate SSH handshakes.
+
+Existing data upgrades with no page override. To return to the previous SQLite
+schema, restore a consistent pre-upgrade data backup. For the JSON-only version,
+set the desired value in the startup JSON before starting the service. Remove
+the JSON field for a version that predates `ssh_poll_reuse`.
 
 ## Tests
 

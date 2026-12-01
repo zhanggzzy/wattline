@@ -13,10 +13,10 @@ docker build -t wattline-an258-ssh \
   -f openspec/changes/archive/2026-12-01-reuse-linux-poll-ssh/ssh-fixture.Dockerfile .
 ~~~
 
-Commands run from the repository root:
+Run from the repository root. The paths below point to the archived fixture. The original runs used the active change directory.
 
 ~~~sh
-fixture=openspec/changes/reuse-linux-poll-ssh-session/verify-ssh-session.py
+fixture=openspec/changes/archive/2026-12-01-reuse-linux-poll-ssh-session/verify-ssh-session.py
 docker run --rm --init --network none --pull never \
   --mount "type=bind,src=$PWD,dst=/wattline,readonly" \
   -e PYTHONPATH=/wattline -e PYTHONDONTWRITEBYTECODE=1 \
@@ -61,7 +61,7 @@ The fault fixture also verified that the native JSON value `false` began with a 
   tests/test_windows.py tests/test_monitor.py
 .venv/bin/python -m py_compile wattline/collector.py wattline/host_probe.py \
   wattline/service.py wattline/transport.py tests/test_ssh_polling.py \
-  openspec/changes/reuse-linux-poll-ssh-session/verify-ssh-session.py
+  openspec/changes/archive/2026-12-01-reuse-linux-poll-ssh-session/verify-ssh-session.py
 node --check wattline/static/monitor.js
 OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 \
   validate reuse-linux-poll-ssh-session --strict
@@ -75,4 +75,16 @@ On macOS ARM64 with Python 3.11.17, the baseline passed 101 tests and the implem
 
 The live SSH run used Linux loopback. GPU hardware, live pinned Linux and Windows servers, jump hosts, a prolonged network partition and real Wattline deployments were outside live coverage. Pinned Linux, Windows and local collection, the configuration priority and failure paths have repository regression coverage. Idle and five-minute renewal were exercised with an accelerated subprocess test. The remote watchdog bounds an abandoned probe, while sshd or network timeouts govern when a physically unreachable server can detect its TCP peer has vanished.
 
-The fixture counts use only temporary keys and container-side logs. The existing deployment and previously collected operator SSH logs were outside this verification. The change stays active for independent review in AN-265. The local commit, tree, baseline and patch checksum are in the handoff attachment.
+The fixture counts use only temporary keys and container-side logs. The existing deployment and previously collected operator SSH logs were outside this verification. The implementation commit, tree, baseline and patch checksum are in the AN-266 handoff attachment.
+
+## Independent review
+
+Reviewer-DeepSeek (DeepSeek 4.1 Flash) passed AN-265 without required changes. The reviewer applied the AN-266 patch to base `213a92e9c0857643794cdcbb203aa3d2da1c2f30` and reproduced tree `dd19e456c48cc971ad5beaee0ae8ea66051c7905`. The baseline passed 101 tests, the changed tree passed 107, the focused suite passed 89, and syntax, whitespace and OpenSpec strict checks passed.
+
+The independent 10-second Linux OpenSSH run verified three complete persisted samples over one TCP source port and counted one public-key authentication, one PAM open and zero PAM closes during sampling. A live policy disable raised the close count to one, followed by three independent connections with three authentications and three PAM opens and closes. The separate fault run recovered on the next scheduled slot after disconnect, timeout, malformed or oversized output, and confirmed cleanup and host-key, machine and boot identity checks. The reviewer noted a timing edge near the 30-second idle boundary where an arriving request can miss one slot and recover on the next scheduled poll. The 10-second cadence run did not encounter it. Five-minute renewal was covered with an accelerated test.
+
+## Local delivery
+
+The coordinator reran the full 107-test suite, JavaScript syntax and Git whitespace checks. Both isolated OpenSSH fixtures exited 0. The 10-second fixture observed one TCP connection and one authentication for three successful samples, with PAM opens/closes of 1/0 during reuse and 1/1 after switching it off. Three subsequent one-shot samples each authenticated and opened and closed a distinct session. The fault fixture confirmed next-slot recovery after disconnect, timeout and malformed or oversized responses, and verified fresh host-key checks, per-sample identities and process cleanup.
+
+OpenSpec strict checks passed for this change and all 12 main specs. The local delivery includes the implementation and the specification sync and archive under the same change ID. No deployed process, live monitoring node or operator SSH logs were used for verification.

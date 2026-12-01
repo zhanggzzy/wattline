@@ -8,9 +8,6 @@
 ## 2. Verification and handoff
 
 - [x] 2.1 Run the full suite, syntax checks, strict validation and Git diff checks. Record the actual baseline and verification outputs for patch replay.
-- [ ] 2.2 Independently review the replayed patch against the request, specification and test evidence in AN-265.
+- [x] 2.2 Independently review the replayed patch against the request, specification and test evidence in AN-265. [Verification](verification.md#independent-review)
 
-## Workflow follow-up
-
-- Mika syncs the specification and archives the change after independent review passes.
-- The [implementation verification](verification.md) records the local checks and coverage.
+The [verification record](verification.md) includes implementation, independent review and local delivery evidence.

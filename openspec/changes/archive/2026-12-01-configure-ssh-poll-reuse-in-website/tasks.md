@@ -13,5 +13,5 @@
 ## 3. Verification and handoff
 
 - [x] 3.1 Run repository regression, browser, OpenSpec strict and diff checks. Record commands, outputs and limitations in verification.md.
-- [ ] 3.2 Independently replay and review the implementation in AN-260.
-- [ ] 3.3 Integrate the independently approved change into main and verify the remote SHA.
+- [x] 3.2 Independently replay and review the implementation in AN-260. [Verification](verification.md#independent-review)
+- [x] 3.3 Integrate the independently approved change into main and verify the remote SHA. [Verification](verification.md#main-integration)

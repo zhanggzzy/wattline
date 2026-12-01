@@ -926,8 +926,8 @@ class Monitor:
         polling_ssh = None
         if (machine.mode == 'ssh' and machine.target_os == 'linux'
                 and machine.history_key not in self.ssh_pins
-                and isinstance(self.collector, Collector)):
-            self.polling_ssh[machine.id] = polling_ssh = PollingSSH(self.collector.run)
+                and isinstance(self.collector, Collector) and self.collector.open_session is not None):
+            self.polling_ssh[machine.id] = polling_ssh = PollingSSH(self.collector.open_session)
         try:
             await self.sample_machine(machine, polling_ssh)
         finally:
@@ -936,13 +936,16 @@ class Monitor:
                 self.polling_ssh.pop(machine.id)
 
     async def observe_scheduled(self, machine, polling_ssh):
-        if polling_ssh is None or not self.ssh_poll_reuse_configuration()['effective']:
+        if polling_ssh is None:
             return await self.observe(machine)
         async with polling_ssh.sample_lock:
-            active = polling_ssh if self.ssh_poll_reuse_configuration()['effective'] else None
-            snapshot = await self.observe(machine, active)
-            if active is not None and snapshot['metrics'] is None:
-                await active.close()
+            if not self.ssh_poll_reuse_configuration()['effective']:
+                await polling_ssh.close()
+                return await self.observe(machine)
+            await polling_ssh.expire()
+            snapshot = await self.observe(machine, polling_ssh)
+            if snapshot['metrics'] is None:
+                await polling_ssh.close()
             return snapshot
 
     async def sample_machine(self, machine, polling_ssh):
@@ -990,7 +993,7 @@ class Monitor:
             key = self.ssh_pins.get(machine.history_key)
             kwargs = {'ssh_host_key':key} if key is not None else {}
             if polling_ssh is not None and key is None:
-                kwargs['polling_ssh_options'] = await polling_ssh.options()
+                kwargs['polling_ssh'] = polling_ssh
             data = await asyncio.wait_for(self.collector(machine, **kwargs), self.config.probe_timeout(machine.connect_timeout))
             if data.get('host_id') != machine.expected_host_id or not data.get('boot_id'):
                 raise CollectionError('unknown', '宿主身份或启动身份无法核实')

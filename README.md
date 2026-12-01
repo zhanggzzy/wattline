@@ -41,13 +41,15 @@ use this default without a new field. The account running Wattline needs
 working public-key login and an already trusted OpenSSH host key. Wattline
 checks the machine ID and boot evidence on every poll.
 
-Wattline uses private sockets for each sampler. A master closes after 30 seconds
-idle, and sustained sampling renews the connection after five minutes. Polls
-spaced farther apart may each open a new connection. Changes to OpenSSH trust
-or credentials take effect at the next handshake. Restart Wattline to apply
-them sooner. The server can still log a session for every poll.
-If Wattline cannot prepare a private socket, polling can continue with a fresh
-verified connection. A failed poll can recover on the next scheduled round.
+Each eligible sampler keeps one authenticated connection and one remote SSH
+session open across polls. The bundled probe exits when the session ends and
+requires no installation. The sampler uses a direct SSH connection without a
+control socket. It closes after 30 seconds idle and renews before the first
+poll at or after five minutes. Changes to OpenSSH trust or credentials take
+effect at the next handshake. Restart Wattline to apply them sooner. The server
+can audit session openings and closings at renewal and disconnect, including
+when polls are spaced farther apart than the idle limit. After a failed poll
+Wattline retires that session and tries again at the next scheduled round.
 
 Open **全局配置 / Global configuration** to manage SSH polling connection
 reuse. Choose **使用配置文件设置 / Use configuration file setting**,

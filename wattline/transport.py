@@ -1,23 +1,23 @@
 """Bounded subprocess and SSH transport for the monitoring probes."""
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from ipaddress import IPv6Address
-import logging
+import json
 import os
-from pathlib import Path
 import re
 import shlex
 import signal
-from tempfile import TemporaryDirectory
-import time
+
+from .host_probe import POLL_IDLE_SECONDS, POLL_REQUEST_LIMIT, POLL_RESPONSE_LIMIT
 
 
 DEFAULT_SSH_CONNECT_TIMEOUT = 5
 SSH_NO_MULTIPLEXING = ('-oControlMaster=no', '-oControlPath=none')
-SSH_POLL_IDLE_SECONDS = 30
 SSH_POLL_RENEW_SECONDS = 300
-
-log = logging.getLogger(__name__)
+SSH_POLL_SESSION_OPTIONS = (
+    *SSH_NO_MULTIPLEXING, '-oIgnoreUnknown=ForkAfterAuthentication', '-oForkAfterAuthentication=no',
+    '-oForwardX11=no', '-oTunnel=no', '-oServerAliveInterval=10', '-oServerAliveCountMax=2',
+)
 
 
 class TransportError(Exception):
@@ -25,16 +25,37 @@ class TransportError(Exception):
 
 
 @asynccontextmanager
-async def output_pipe():
+async def output_pipe(limit=65536):
     read_fd, write_fd = os.pipe()
     with os.fdopen(read_fd, 'rb', buffering=0) as source, os.fdopen(write_fd, 'wb', buffering=0) as sink:
-        reader = asyncio.StreamReader()
+        reader = asyncio.StreamReader(limit=limit)
         pipe, _ = await asyncio.get_running_loop().connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(reader), source)
         try:
             yield reader, sink
         finally:
             pipe.close()
+
+
+async def start_command(argv, *, stdout, stderr):
+    env = {key:value for key,value in os.environ.items() if key in ('PATH','HOME','LANG','LC_ALL','SSH_AUTH_SOCK')}
+    return await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
+        stdout=stdout, stderr=stderr, start_new_session=True, env=env)
+
+
+def kill_command(process):
+    if process.returncode is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def close_stdin(process):
+    if process.stdin.transport.get_write_buffer_size():
+        process.stdin.transport.abort()
+    else:
+        process.stdin.close()
 
 
 async def command(argv, payload=b'', timeout=15, limit=1024*1024):
@@ -48,10 +69,8 @@ async def command(argv, payload=b'', timeout=15, limit=1024*1024):
 
     # Bound both output reads and the client wait. If an inherited writer
     # keeps a pipe open, the command times out and runs the cleanup below.
-    env = {key:value for key,value in os.environ.items() if key in ('PATH','HOME','LANG','LC_ALL','SSH_AUTH_SOCK')}
     async with output_pipe() as (stdout, out), output_pipe() as (stderr, err):
-        process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
-            stdout=out, stderr=err, start_new_session=True, env=env)
+        process = await start_command(argv, stdout=out, stderr=err)
         out.close()
         err.close()
 
@@ -65,63 +84,101 @@ async def command(argv, payload=b'', timeout=15, limit=1024*1024):
         try:
             return await asyncio.wait_for(io(), timeout)
         finally:
-            if process.returncode is None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            if process.stdin.transport.get_write_buffer_size():
-                process.stdin.transport.abort()
-            else:
-                process.stdin.close()
+            kill_command(process)
+            close_stdin(process)
             await process.wait()
 
 
-class PollingSSH:
-    """Own OpenSSH control sockets for one scheduled sampler."""
-
-    def __init__(self, run):
-        self.run = run
-        self.sample_lock = asyncio.Lock()
-        self.directory = None
-        self.renew_at = 0
-        self.available = True
-
-    async def options(self):
-        if self.directory is not None and time.monotonic() >= self.renew_at:
-            await self.close()
-        if self.directory is None and self.available:
-            try:
-                # A short base also leaves room for OpenSSH's temporary socket suffix.
-                self.directory = TemporaryDirectory(prefix='wl-ssh-', dir='/tmp')
-            except OSError:
-                self.available = False
-                log.warning('Unable to create a private SSH control directory for a Wattline sampler')
-            else:
-                self.renew_at = time.monotonic() + SSH_POLL_RENEW_SECONDS
-        if self.directory is None:
-            return SSH_NO_MULTIPLEXING
-        return ['-oControlMaster=auto', f'-oControlPersist={SSH_POLL_IDLE_SECONDS}',
-                '-oForwardX11=no', '-oTunnel=no', '-S', f'{self.directory.name}/%C']
-
-    async def stop(self, socket):
-        # Control-only. Ignore SSH config, including any rules that could run external commands.
+@asynccontextmanager
+async def open_poll_session(argv):
+    # A separate pipe keeps waiting for the SSH process independent of EOF or
+    # backpressure from a stalled or oversized response.
+    async with output_pipe(POLL_RESPONSE_LIMIT) as (stdout, out):
+        process = await start_command(argv, stdout=out, stderr=asyncio.subprocess.DEVNULL)
+        out.close()
         try:
-            await self.run(['ssh', '-F', '/dev/null', '-S', str(socket), '-O', 'exit', 'localhost'], b'', 1)
-        except (OSError, TransportError, asyncio.TimeoutError):
-            pass  # A remaining idle master still has a bounded ControlPersist.
+            yield process, stdout
+        finally:
+            close_stdin(process)
+            try:
+                await asyncio.wait_for(process.wait(), 1)
+            except asyncio.TimeoutError:
+                pass
+            finally:
+                kill_command(process)
+                await process.wait()
+
+
+class PollingSSH:
+    """Own a foreground SSH process and a serial request stream for one sampler."""
+
+    def __init__(self, open_session):
+        self.open_session = open_session
+        self.sample_lock = asyncio.Lock()
+        self.resources = AsyncExitStack()
+        self.process = None
+        self.stdout = None
+        self.renew_at = 0
+        self.idle = None
+        self.sequence = 0
+
+    async def expire(self):
+        process = self.process
+        if process is not None and (
+            process.returncode is not None or process.stdin.is_closing()
+            or asyncio.get_running_loop().time() >= self.renew_at
+        ):
+            await self.close()
+
+    async def request(self, argv, options, timeout):
+        loop = asyncio.get_running_loop()
+        if self.idle is not None:
+            self.idle.cancel()
+            self.idle = None
+        async with asyncio.timeout(timeout):
+            if self.process is None:
+                self.process, self.stdout = await self.resources.enter_async_context(self.open_session(argv))
+                self.renew_at = loop.time() + SSH_POLL_RENEW_SECONDS
+                self.sequence = 0
+
+            self.sequence += 1
+            payload = json.dumps([self.sequence, options]).encode() + b'\n'
+            if len(payload) > POLL_REQUEST_LIMIT:
+                raise TransportError('节点检查请求超过上限')
+            self.process.stdin.write(payload)
+            await self.process.stdin.drain()
+            code, result = await self.response()
+        self.idle = loop.call_later(POLL_IDLE_SECONDS, self.process.stdin.close)
+        return code, result
+
+    async def response(self):
+        try:
+            frame = await self.stdout.readuntil(b'\n')
+        except asyncio.IncompleteReadError as error:
+            if not error.partial:
+                raise BrokenPipeError('SSH polling session closed') from error
+            raise TransportError('SSH 巡检响应不完整') from error
+        except asyncio.LimitOverrunError as error:
+            raise TransportError('节点检查输出超过上限') from error
+        if len(frame) > POLL_RESPONSE_LIMIT:
+            raise TransportError('节点检查输出超过上限')
+        try:
+            response = json.loads(frame)
+        except (ValueError, RecursionError) as error:
+            raise TransportError('无法解析 SSH 巡检响应') from error
+        if (not isinstance(response, list) or len(response) != 3
+                or type(response[0]) is not int or response[0] != self.sequence
+                or type(response[1]) is not int or response[1] not in (0, 1)
+                or not isinstance(response[2], dict)):
+            raise TransportError('SSH 巡检响应格式无效')
+        return response[1], response[2]
 
     async def close(self):
-        directory = self.directory
-        if directory is None:
-            return
-        try:
-            sockets = [entry for entry in Path(directory.name).iterdir() if entry.is_socket()]
-            await asyncio.gather(*(self.stop(socket) for socket in sockets))
-            directory.cleanup()
-        except OSError:
-            log.warning('Unable to clean up a private SSH control directory for a Wattline sampler')
-        self.directory = None
+        if self.idle is not None:
+            self.idle.cancel()
+            self.idle = None
+        self.process = self.stdout = None
+        await self.resources.aclose()
 
     async def retire(self):
         async with self.sample_lock:

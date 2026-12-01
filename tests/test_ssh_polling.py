@@ -1,7 +1,7 @@
+import asyncio
+from contextlib import asynccontextmanager
 import json
-from pathlib import Path
-import socket
-import stat
+import sys
 
 from pydantic import ValidationError
 import pytest
@@ -29,70 +29,103 @@ def test_reuse_defaults_on_for_an_existing_config_file(tmp_path):
         Config.read(path)
 
 
-async def test_only_eligible_scheduled_probes_use_private_options(tmp_path):
+async def test_only_eligible_scheduled_probes_use_the_session(tmp_path):
     calls = []
+    live = []
+    sample = {'data': {'host_id': HOST_ID, 'boot_id': 'boot'}}
 
     async def run(argv, payload, timeout):
         calls.append(argv)
         assert json.loads(payload)['mode'] == 'ssh'
         stderr = f'debug1: Server host key: ssh-ed25519 {HOST_KEY}\nAuthenticated to example\n'.encode()
-        return 0, json.dumps({'data': {'host_id': HOST_ID, 'boot_id': 'boot'}}).encode(), stderr
+        return 0, json.dumps(sample).encode(), stderr
+
+    class Session:
+        async def request(self, argv, options, timeout):
+            live.append(argv)
+            assert options['mode'] == 'ssh'
+            return 0, sample
 
     config = Config(data_dir=tmp_path)
     collector = Collector(config, run)
+    assert collector.open_session is None
     machine = Machine(id='linux', mode='ssh', ssh_alias='example', ssh_user='fixture',
                       expected_host_id=HOST_ID)
-    options = ['-oControlMaster=auto', '-S', '/tmp/private/%C']
-    await collector(machine, polling_ssh_options=options)
-    await collector(machine, ssh_host_key=HOST_KEY, polling_ssh_options=options)
+    session = Session()
+    await collector(machine, polling_ssh=session)
+    await collector(machine, ssh_host_key=HOST_KEY, polling_ssh=session)
     await collector(machine)
     await collector.identify(machine.ssh_alias, machine.ssh_user, machine.connect_timeout)
-    default, pinned, disabled, identity = calls
-    assert default[-5:-2] == options and default[1:3] == ['-l', 'fixture']
+    default, = live
+    pinned, disabled, identity = calls
+    assert '--monitor-session' in default[-1] and default[1:3] == ['-l', 'fixture']
     for argv in (pinned, disabled, identity):
+        assert '--monitor-session' not in argv[-1].splitlines()[-1]
+    for argv in [*live, *calls]:
         assert '-oControlMaster=no' in argv and '-oControlPath=none' in argv and '-S' not in argv
-    for argv in calls:
         assert '-oStrictHostKeyChecking=yes' in argv and '-oPreferredAuthentications=publickey' in argv
 
 
-async def test_private_directories_renew_and_close_owned_sockets(monkeypatch):
-    calls = []
+async def test_session_serial_frames_rotate_at_boundary_and_close_when_idle(monkeypatch):
+    processes = []
 
-    async def run(argv, payload, timeout):
-        calls.append((argv, payload, timeout))
-        return 0, b'', b''
+    @asynccontextmanager
+    async def worker(_argv):
+        script = """import json, sys
+for line in sys.stdin:
+    sequence, options = json.loads(line)
+    print(json.dumps([sequence, 0, options]), flush=True)
+"""
+        async with transport.open_poll_session([sys.executable, '-c', script]) as (process, stdout):
+            processes.append(process)
+            yield process, stdout
 
-    monkeypatch.setattr(transport, 'SSH_POLL_RENEW_SECONDS', 0)
-    first, other = transport.PollingSSH(run), transport.PollingSSH(run)
+    monkeypatch.setattr(transport, 'POLL_IDLE_SECONDS', 0.05)
+    polling = transport.PollingSSH(worker)
     try:
-        first_options, other_options = await first.options(), await other.options()
-        assert '-oControlPersist=30' in first_options
-        first_dir = Path(first_options[-1]).parent
-        other_dir = Path(other_options[-1]).parent
-        assert first_dir != other_dir
-        assert stat.S_IMODE(first_dir.stat().st_mode) == 0o700
-        assert first_options[-1].endswith('/%C')
-        with socket.socket(socket.AF_UNIX) as server:
-            owned = first_dir/'socket'
-            server.bind(str(owned))
-            (first_dir/'ordinary-file').touch()
-            renewed = Path((await first.options())[-1]).parent
-        assert calls == [(['ssh', '-F', '/dev/null', '-S', str(owned), '-O', 'exit', 'localhost'], b'', 1)]
-        assert renewed != first_dir
-        assert not first_dir.exists() and other_dir.is_dir()
+        for options in ({'value': 'one\nline'}, {'value': 'two'}):
+            await polling.expire()
+            assert await polling.request([], options, 2) == (0, options)
+        assert len(processes) == 1 and polling.sequence == 2
+        polling.renew_at = asyncio.get_running_loop().time()
+        await polling.expire()
+        assert polling.process is None and processes[0].returncode == 0
+        assert await polling.request([], {}, 2) == (0, {})
+        assert polling.sequence == 1 and len(processes) == 2
+        assert await asyncio.wait_for(processes[-1].wait(), 2) == 0
+        await polling.expire()
+        assert polling.process is None
     finally:
-        await first.close()
-        await other.close()
+        await polling.retire()
 
 
-async def test_unavailable_private_directory_explicitly_disables_multiplexing(monkeypatch):
-    def unavailable(**kwargs):
-        raise PermissionError('fixture')
+@pytest.mark.parametrize('script,error', [
+    ('print("[true,0,{}]")', transport.TransportError),
+    ('print("[2,0,{}]")', transport.TransportError),
+    ('print("partial", end="")', transport.TransportError),
+    ('print("x" * (2 * 1024 * 1024))', transport.TransportError),
+    ('pass', BrokenPipeError),
+    ('import time; time.sleep(10)', TimeoutError),
+])
+async def test_session_rejects_invalid_responses_and_reaps_process(script, error):
+    polling = transport.PollingSSH(transport.open_poll_session)
+    try:
+        with pytest.raises(error):
+            await polling.request([sys.executable, '-c', 'import sys; sys.stdin.readline(); ' + script],
+                                  {}, 0.5)
+    finally:
+        process = polling.process
+        await polling.close()
+    assert process.returncode is not None
 
-    async def unexpected(*args):
-        pytest.fail('No control message expected for a sampler without a private directory')
 
-    monkeypatch.setattr(transport, 'TemporaryDirectory', unavailable)
-    polling = transport.PollingSSH(unexpected)
-    assert await polling.options() == ('-oControlMaster=no', '-oControlPath=none')
-    await polling.close()
+async def test_session_bounds_requests():
+    polling = transport.PollingSSH(transport.open_poll_session)
+    try:
+        with pytest.raises(transport.TransportError, match='请求超过上限'):
+            await polling.request([sys.executable, '-c', 'import sys; assert not sys.stdin.buffer.read()'],
+                                  {'value': 'x' * transport.POLL_REQUEST_LIMIT}, 2)
+    finally:
+        process = polling.process
+        await polling.close()
+    assert process.returncode == 0

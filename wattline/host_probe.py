@@ -6,10 +6,16 @@ import os
 from pathlib import Path
 import pwd
 import re
+import signal
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+
+
+POLL_IDLE_SECONDS = 30
+POLL_REQUEST_LIMIT = 64 * 1024
+POLL_RESPONSE_LIMIT = 1024 * 1024
 
 
 def host_identity(config, *, enrollment=False):
@@ -436,12 +442,62 @@ def monitor(config):
             'scope':'container' if container_endpoint else 'host'}
 
 
-if __name__ == '__main__':
+def probe_response(collect, sequence=None):
+    def encode(code, result):
+        if sequence is not None:
+            result = [sequence, code, result]
+        return code, json.dumps(result, allow_nan=False)
+
     try:
-        collect = {'--monitor':monitor, '--monitor-identity':monitor_identity}.get(
-            sys.argv[1] if len(sys.argv) == 2 else '', monitor)
-        print(json.dumps({'data':collect(json.load(sys.stdin))}, allow_nan=False))
+        return encode(0, {'data':collect()})
     except Exception as exc:
         # No SSH, Docker stderr or external command text in public evidence.
-        print(json.dumps({'error':str(exc) if isinstance(exc, ValueError) else '宿主检查失败：权限、路径或进程在采样期间变化'}))
-        sys.exit(1)
+        message = str(exc) if isinstance(exc, ValueError) else '宿主检查失败：权限、路径或进程在采样期间变化'
+        return encode(1, {'error':message})
+
+
+def monitor_session(probe_deadline):
+    # Unwind the worker even during a probe or blocked flush. Its normal
+    # error handling must let the watchdog escape the current request.
+    class SessionExpired(BaseException):
+        pass
+
+    def expire(signum, frame):
+        raise SessionExpired
+
+    signal.signal(signal.SIGALRM, expire)
+    try:
+        sequence = 1
+        while True:
+            signal.setitimer(signal.ITIMER_REAL, POLL_IDLE_SECONDS)
+            frame = sys.stdin.buffer.readline(POLL_REQUEST_LIMIT + 1)
+            if not frame:
+                return 0
+            if len(frame) > POLL_REQUEST_LIMIT or not frame.endswith(b'\n'):
+                return 1
+            signal.setitimer(signal.ITIMER_REAL, probe_deadline)
+            request = json.loads(frame)
+            if (not isinstance(request, list) or len(request) != 2 or type(request[0]) is not int
+                    or request[0] != sequence or not isinstance(request[1], dict)):
+                return 1
+            code, response = probe_response(lambda: monitor(request[1]), sequence)
+            if len(response) + 1 > POLL_RESPONSE_LIMIT:
+                code = 1
+                response = json.dumps([sequence, code, {'error':'节点检查输出超过上限'}])
+            print(response, flush=True)
+            if code:
+                return code
+            sequence += 1
+    except (SessionExpired, OSError, ValueError, RecursionError):
+        return 1
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--monitor-session':
+        sys.exit(monitor_session(float(sys.argv[2])))
+    collect = monitor_identity if sys.argv[1:] == ['--monitor-identity'] else monitor
+    code, response = probe_response(lambda: collect(json.load(sys.stdin)))
+    print(response)
+    sys.exit(code)

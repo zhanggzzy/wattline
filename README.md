@@ -95,6 +95,7 @@ python -m playwright install chromium
 node tools/test_i18n.cjs
 python tools/browser_smoke.py
 python tools/resource_browser_smoke.py
+python tools/planning_browser_smoke.py
 ~~~
 
 Screenshots are written to the ignored `artifacts/` directory. An existing
@@ -144,6 +145,21 @@ of current CPU and memory readings. Use the history source selector in a machine
 with several endpoints to see an original endpoint's recent or archived
 readings. The alert center shows first and most
 recent observations, verified recovery and administrative closure.
+
+Use **使用安排 / Usage schedule** to see who was assigned to each machine and
+when monitoring reported an anomaly. Assignment spans begin at the tracking
+baseline. Existing records have an unknown start, and a blank assignment does
+not mean a machine is idle. Use the machine links for the original detail
+and hardware trends.
+
+In **分配画布 / Allocation canvas**, a solid frame represents a room and a dashed
+frame represents a cluster. Reposition frames or use layout-only mode to
+change only the browser layout. Use the right-hand inspector to edit
+relationships and save the draft as a batch. Task notes are reference labels,
+not jobs or machine assignees. On narrow screens use the equivalent editor
+in each device card. Keyboard users can select an item, press the arrow keys
+to nudge layout or press M on a machine to open its editor. Freehand panning
+and corner resizing only change presentation.
 
 A room can name one owner. A device or cluster can specify one directory
 person, Shared, or no assignment. Existing multiple-assignee records remain

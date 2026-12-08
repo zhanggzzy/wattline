@@ -10,6 +10,7 @@ import uuid
 from zlib import error as CompressionError
 from zoneinfo import ZoneInfo
 
+from .allocations import delete_task, read_allocation, read_tasks, save_batch, save_task
 from .archive_analysis import ARCHIVE_ANALYSIS_IDLE_SECONDS, ArchiveAnalysis, archive_bounds
 from .collector import CollectionError, Collector, cpu_percent
 from .config import DEFAULT_IDLE_MEMORY_TOLERANCE_MIB, DEFAULT_SSH_CONNECT_TIMEOUT, Machine, MachineSettings
@@ -778,7 +779,7 @@ class Monitor:
             closure = (machine.id, self.clock(), 'disabled') if not updated.enabled else None
             try:
                 await self.write(self.history.save_machine, identity, registration, stored, settings.alias,
-                                 pins or {}, order, assignment, closure, location)
+                                 pins or {}, order, assignment, closure, location, self.linked_room_keys(machine.id))
             except (OSError, sqlite3.Error):
                 if restart and not registration:
                     self.start_sampler(machine)
@@ -786,7 +787,8 @@ class Monitor:
             if assignment is not None:
                 self.set_users(identity, *assignment)
             if location is not None:
-                self.set_location(compute_key(identity), location)
+                for key in (compute_key(identity),*self.linked_room_keys(machine.id)):
+                    self.set_location(key,location)
             if pins:
                 self.ssh_pins.update(pins)
                 for existing in self.machines.values():
@@ -1317,6 +1319,9 @@ class Monitor:
 
             await wait_for_work(asyncio.create_task(delete()))
 
+    def linked_room_keys(self, id):
+        return tuple(compute_key(node.history_key) for node in self.machine_roster().get(id, ())[1:])
+
     async def place_resource(self, id, location):
         async with self.settings_lock:
             if not self.registry_loaded:
@@ -1324,9 +1329,11 @@ class Monitor:
             self.check_location(location)
             key = self.resource_keys()[id]
 
+            linked = self.linked_room_keys(id)
             async def save():
-                await self.write(self.history.save_resource_location, key, location)
-                self.set_location(key,location)
+                await self.write(self.history.save_resource_location, key, location, linked)
+                for member in (key,*linked):
+                    self.set_location(member,location)
                 return {'id':id,'room_id':location.room_id}
 
             return await wait_for_work(asyncio.create_task(save()))
@@ -1364,6 +1371,61 @@ class Monitor:
             self.machine_order = machines
 
         await wait_for_work(asyncio.create_task(save()))
+
+    def allocation_targets(self):
+        return {**{id:tuple(compute_key(node.history_key) for node in nodes)
+                   for id,nodes in self.machine_roster().items()},
+                **{id:(storage_key(id),) for id in self.storage}}
+
+    async def snapshot_with_revisions(self):
+        async with self.settings_lock:
+            data = self.snapshot()
+            if self.registry_loaded:
+                allocations = await offload(read_allocation,self.history,self.allocation_targets())
+                for row in (*data['machines'],*data['storage']):
+                    record = allocations.get(row['id'])
+                    if record:
+                        row['resource_revision'] = record['resource_revision']
+                        row['task_ids'] = record['task_ids']
+        return data
+
+    async def change_task(self, id=None, body=None):
+        async with self.settings_lock:
+            if not self.registry_loaded:
+                raise OSError('registry_unavailable')
+            if body is None:
+                return await self.write(delete_task,self.history,id,self.clock())
+            return await self.write(save_task,self.history,id,body,self.clock())
+
+    async def task_list(self):
+        if not self.registry_loaded:
+            raise OSError('registry_unavailable')
+        return await offload(read_tasks,self.history)
+
+    async def allocate(self, batch):
+        async with self.settings_lock:
+            if not self.registry_loaded:
+                raise OSError('registry_unavailable')
+            targets = self.allocation_targets()
+
+            async def save():
+                changed = await self.write(save_batch,self.history,targets,batch.edits,self.clock())
+                for _,sources in changed:
+                    for key,record in sources:
+                        self.set_users(key.split(':',1)[1],tuple(record['person_ids']),record['shared'])
+                        if record['room_id'] is None:
+                            self.locations.pop(key,None)
+                        else:
+                            self.locations[key] = record['room_id']
+                        for id,cluster in self.clusters.items():
+                            keys = cluster['keys']
+                            if id in record['cluster_ids'] and key not in keys:
+                                cluster['keys'] = (*keys,key)
+                            elif id not in record['cluster_ids'] and key in keys:
+                                cluster['keys'] = tuple(item for item in keys if item != key)
+                return {'resources':[record for record,_ in changed]}
+
+            return await wait_for_work(asyncio.create_task(save()))
 
     async def usage_schedule(self, period, start, end, first, last, week, room, cluster, person,
                              only_anomaly, include_storage, query):

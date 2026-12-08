@@ -298,6 +298,8 @@ function navigation(hosts, host) {
       <span aria-hidden="true">!</span><strong>${t('alerts_center')}</strong></button>` : ''}
     ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-schedule aria-label="${t('usage_schedule')}" title="${t('usage_schedule')}"
       ${state.page === 'schedule' ? 'aria-current="page"' : ''}><span aria-hidden="true">▦</span><strong>${t('usage_schedule')}</strong></button>` : ''}
+    ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-allocate aria-label="${t('allocation_canvas')}" title="${t('allocation_canvas')}"
+      ${state.page === 'allocate' ? 'aria-current="page"' : ''}><span aria-hidden="true">⬚</span><strong>${t('allocation_canvas')}</strong></button>` : ''}
     ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-manage aria-label="${t('group_management')}"
       ${state.page === 'manage' ? 'aria-current="page"' : ''}><span aria-hidden="true">≡</span><strong>${t('group_management')}</strong></button>` : ''}`;
   railMachines(hosts, host);
@@ -321,7 +323,13 @@ function renderPage(force = false) {
     state.archive.controller.abort();
     state.archive = null;
   }
-  if (rowDrag || document.querySelector('dialog[open]')) return;
+  if (state.page !== 'allocate' && (allocation.drag || allocation.proposal)) {
+    const pending = allocation.proposal ?? allocation.drag;
+    allocation.coords = pending.original;
+    if (pending.pan) allocation.pan = pending.pan;
+    allocation.proposal = allocation.drag = null;
+  }
+  if (rowDrag || allocation.drag || allocation.proposal || document.querySelector('dialog[open]')) return;
   const hosts = nodes();
   const host = machineForId(state.machine, hosts);
   const device = getDevice(host);
@@ -334,7 +342,8 @@ function renderPage(force = false) {
     hosts.map(node => {
       const model = machineModel(node);
       return [node.id, node.name, node.address, node.assigned_users, node.assignment_mode, node.room_id, node.cluster_ids, node.hardware_kind, node.status, node.require_gpu, node.scope,
-        checks(node), reason(node), model.kind, model.names, node.target_os, node.gpu_inventory_complete];
+        checks(node), reason(node), model.kind, model.names, node.target_os, node.gpu_inventory_complete,
+        state.page === 'allocate' ? node.resource_revision : null];
     }),
     state.historySource, host?.reading_source_id,
     machineMetrics(host)?.cpu_source_id, machineMetrics(host)?.memory_source_id,
@@ -370,7 +379,7 @@ function renderPage(force = false) {
   document.body.classList.toggle('trends-focused', state.focused);
   const group = detailGroup();
   content.innerHTML = state.focused ? focusPage(host, device) : state.page === 'alerts' ? alertCenter()
-    : state.page === 'schedule' ? schedulePage() : state.page === 'manage' ? managementPage() : state.page === 'group' && group ? groupDetailPage(group,state.group.kind)
+    : state.page === 'allocate' ? allocationPage() : state.page === 'schedule' ? schedulePage() : state.page === 'manage' ? managementPage() : state.page === 'group' && group ? groupDetailPage(group,state.group.kind)
     : state.archive && host ? archivePage(host)
     : host?.storage_kind ? storagePage(host) : host ? hostPage(host, device) : groupedOverview() ? workspaceOverview() : overviewPage(hosts);
   const sources = content.querySelector('.machine-sources');
@@ -384,6 +393,7 @@ function renderPage(force = false) {
   }
   if (state.page === 'alerts') paintAlerts();
   if (state.page === 'schedule') mountSchedule();
+  if (state.page === 'allocate') mountAllocation();
   bindChart();
   // Snapshot refreshes may replace controls; keep keyboard users on the same action.
   if (focused && !focused.isConnected) {

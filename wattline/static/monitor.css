@@ -682,3 +682,82 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .schedule-semantic button { min-height: 44px; min-width: 44px; }
   #schedule-view { display: none; }
 }
+
+.allocation-page { display: grid; grid-template-columns: minmax(0,1fr) minmax(220px,270px); gap: 10px; min-width: 0; }
+.allocation-page.allocation-dock-closed { grid-template-columns: minmax(0,1fr); }
+.allocation-dock-closed .allocation-dock { display: none; }
+.allocation-spatial { min-width: 0; }
+.allocation-stage-head,.allocation-draft { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; }
+.allocation-stage-head { background: var(--white); border: 1px solid var(--line); border-radius: 8px 8px 0 0; }
+.allocation-stage-head .control { min-height: 44px; }
+.allocation-viewport { width: 100%; height: min(69vh,750px); min-height: 420px; position: relative; overflow: hidden; isolation: isolate;
+  background: radial-gradient(#ccd8e6 1px,transparent 1px) 0 0/18px 18px, #f5f7fc;
+  border: 1px solid var(--line); border-radius: 0 0 8px 8px; touch-action: none; }
+.allocation-viewport.rejected-drop { outline: 2px dashed var(--red); outline-offset: -4px; }
+.allocation-stage { position: absolute; inset: 0; transform-origin: 0 0; }
+.allocation-stage :is(button,.alloc-resize) { user-select: none; }
+.allocation-frame,.allocation-card { position: absolute; }
+.allocation-room { z-index: 1; border: 2px solid #496b96; border-radius: 13px; background: #dce7f166; }
+.allocation-cluster { z-index: 2; border: 2px dashed #43589b; border-radius: 10px; background: #cabdec16; pointer-events: none; }
+.allocation-cluster:nth-child(even) { border-color: #8e6735; }
+.allocation-frame .alloc-select { margin: 2px; min-height: 32px; max-width: calc(100% - 6px); overflow-wrap: anywhere; cursor: grab; }
+.allocation-cluster .alloc-select { position: absolute; right: 6px; top: -20px; background: #f7f4ff; border: 1px dashed currentColor; pointer-events: auto; }
+.alloc-resize { cursor: nwse-resize; position: absolute; bottom: -3px; right: -3px; width: 17px; height: 17px; background: repeating-linear-gradient(135deg,transparent 0 3px,#577197 3px 4px); pointer-events: auto; }
+.allocation-card { z-index: 4; border: 1.5px solid #263f5e; border-radius: 9px; padding: 5px; background: var(--white); min-height: 104px;
+  box-shadow: 0 2px 9px #223e6320; }
+.allocation-card.drafted { border-left: 5px solid var(--accent); }
+.allocation-card.invalid { border-color: var(--red); outline: 2px dashed var(--red); }
+.allocation-card.dimmed { opacity: .65; }
+.alloc-select[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.alloc-machine-label { width: 100%; text-align: left; overflow-wrap: anywhere; white-space: normal; cursor: grab; }
+.allocation-card-status { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; margin-block: 4px; }
+.alloc-tags { display: flex; flex-wrap: wrap; align-items: start; max-height: 86px; overflow: auto; gap: 3px; }
+.alloc-tag { display: flex; align-items: center; gap: 2px; font-size: 11px; line-height: 1.15; min-width: 0; padding: 0 3px;
+  background: #eaf0fb; border: 1px solid #cbd8ec; border-radius: 9px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.alloc-tag.cluster_ids { border-style: dashed; }
+.alloc-tag.task_ids { border-left: 3px solid #8184b1; border-radius: 2px; background: #f4eefb; }
+.alloc-tag .alloc-detach { padding: 0 3px; color: var(--muted); line-height: 1; height: 18px; min-width: 18px; }
+.allocation-links { position: absolute; inset: 0; overflow: visible; pointer-events: none; z-index: 3; }
+.allocation-links path { fill: none; stroke: #5272a4; stroke-width: 2; stroke-dasharray: 5 5; opacity: .8; }
+.allocation-popover { position: absolute; z-index: 7; max-width: min(92%,380px); width: max-content; max-height: 90%; overflow: auto; padding: 11px; }
+.allocation-popover form { display: grid; gap: 7px; }
+.allocation-dock { padding: 12px; min-width: 0; display: grid; align-content: start; gap: 13px; overflow-wrap: anywhere; }
+.allocation-dock section + section { border-top: 1px solid var(--line); padding-top: 10px; }
+.allocation-dock form { display: grid; gap: 5px; }
+.allocation-dock select,.allocation-dialog select { max-width: 100%; }
+.allocation-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.allocation-actions .control { white-space: normal; }
+.alloc-pool-items { display: flex; flex-wrap: wrap; gap: 5px; max-height: 210px; overflow-y: auto; padding: 4px; }
+.alloc-pool-items .control { white-space: pre-wrap; max-width: 100%; overflow-wrap: anywhere; cursor: grab; }
+.alloc-person { display: inline-flex; gap: 3px; align-items: center; }
+.alloc-avatar { border-radius: 100%; min-width: 1.45rem; height: 1.45rem; background: #dfebfd; display: inline-grid; place-items: center; }
+.alloc-note { border-left: 4px solid #8184b1; border-radius: 2px; background: #f4eefb; }
+.allocation-status { grid-column: 1/-1; min-width: 0; color: var(--muted); }
+.allocation-draft { grid-column: 1/-1; position: sticky; bottom: 0; z-index: 8; }
+.allocation-draft p,.allocation-inspector p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.allocation-mobile { display: none; }
+.allocation-dialog fieldset { max-height: 185px; overflow: auto; min-width: 0; }
+.allocation-dialog .form-error { overflow-wrap: anywhere; }
+.allocation-diff { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
+.allocation-diff > div { padding: 7px; background: var(--page); overflow-wrap: anywhere; }
+.allocation-diff dd { margin-inline-start: 4px; }
+@media (max-width: 959px) {
+  .allocation-page { grid-template-columns: minmax(0,1fr); }
+  .allocation-page .allocation-viewport { display: none; }
+  .allocation-mobile { display: grid; gap: 8px; }
+  .allocation-room-stack { padding: 8px; }
+  .allocation-mobile-card { border-top: 1px solid var(--line); padding: 6px 2px; overflow-wrap: anywhere; }
+  .allocation-mobile-card p { white-space: pre-wrap; }
+  .allocation-stage-head { border-radius: 8px; }
+  .allocation-page .control,.allocation-dialog .control,.allocation-dialog select,.allocation-dialog input:not([type=checkbox]),
+  .allocation-dock select,.allocation-dialog .check-label { min-height: 44px; min-width: 44px; }
+  .allocation-dock .allocation-tools #allocation-lock,.allocation-dock #allocation-lines,.allocation-dock #allocation-out,
+  .allocation-dock #allocation-in,.allocation-dock #allocation-fit,.allocation-dock #allocation-autolayout,
+  .allocation-dock #allocation-reset-zoom { display: none; }
+}
+@media (forced-colors: active) {
+  .allocation-room { border: 2px solid CanvasText; }
+  .allocation-cluster { border: 2px dashed Highlight; }
+  .allocation-links path { stroke: CanvasText; }
+  .allocation-card.drafted { border-left-color: Highlight; }
+}

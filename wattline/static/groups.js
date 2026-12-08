@@ -310,8 +310,9 @@ function managementPage() {
 }
 
 function groupBreadcrumb() {
-  if (!state.group && !state.trail.length && !['manage','schedule'].includes(state.page)) return null;
+  if (!state.group && !state.trail.length && !['manage','schedule','allocate'].includes(state.page)) return null;
   const link = `<button type="button" data-overview class="crumb-button">${t('overview')}</button>`;
+  if (state.page === 'allocate') return link+`<span aria-hidden="true">›</span><strong>${t('allocation_canvas')}</strong>`;
   if (state.page === 'schedule') return link+`<span aria-hidden="true">›</span><strong>${t('usage_schedule')}</strong>`;
   if (state.page === 'manage') return link+`<span aria-hidden="true">›</span><strong>${t('group_management')}</strong>`;
   const trail = state.trail.flatMap(item => {
@@ -368,6 +369,7 @@ function restoreWorkspaceURL() {
   if (kind === 'device' && machineForId(id)) openHost(id,false);
   else if ((kind === 'room' || kind === 'cluster') && groupRecord(kind,id)) setGroupPage(kind,id,false);
   else if (kind === 'alerts') openAlerts(id ? Number(id) : null,false);
+  else if (kind === 'allocate') openAllocation(false);
   else if (kind === 'schedule') openUsageSchedule(false);
   else if (kind === 'manage') openManagement(false);
   else if (!kind || kind === 'overview') openHost(null,false);
@@ -548,6 +550,7 @@ function setupGroupUI() {
     const {workspaceTab,tabArea,groupKind,groupId,editGroup,editId,deleteGroup} = button.dataset;
     if (workspaceTab) activateTab(tabArea,workspaceTab);
     else if (groupKind) setGroupPage(groupKind,groupId);
+    else if (button.hasAttribute('data-workspace-allocate')) openAllocation();
     else if (button.hasAttribute('data-workspace-schedule')) openUsageSchedule();
     else if (button.hasAttribute('data-workspace-manage')) openManagement();
     else if (button.hasAttribute('data-global-configuration')) openGlobalConfiguration();

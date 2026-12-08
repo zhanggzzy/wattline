@@ -6,6 +6,7 @@ import json
 import math
 import sqlite3
 
+from .allocations import apply_resource_tasks
 from .assignment_history import (
     apply_resource_assignees, apply_resource_clusters, apply_resource_room, cluster_state, now_ms, record_change,
     refresh_person_history,
@@ -152,6 +153,7 @@ class History:
             apply_resource_assignees(db,key,(),False,at,reason='removed')
             apply_resource_room(db,key,None,at)
             apply_resource_clusters(db,key,(),at)
+            apply_resource_tasks(db,key,(),at)
             record_change(db,key,at,'lifecycle','registered',None)
             unlink_resource(db,key)
             db.execute('DELETE FROM storage_resources WHERE id=?', (id,))
@@ -232,7 +234,7 @@ class History:
         db.executemany('INSERT INTO machine_order VALUES (?,?)', order.items())
 
     def save_machine(self, identity, registration, settings, alias, new_pins, order=None,
-                     assignment=None, closure=None, location=None):
+                     assignment=None, closure=None, location=None, linked=()):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             at, key = self.clock(), compute_key(identity)
@@ -259,7 +261,8 @@ class History:
             if closure:
                 close_alerts(db, *closure)
             if location is not None:
-                apply_resource_room(db,key,location.room_id,at)
+                for member in (key,*linked):
+                    apply_resource_room(db,member,location.room_id,at)
 
     def load_groups(self):
         with self.connect(read=True) as db:
@@ -333,10 +336,12 @@ class History:
                     apply_resource_clusters(db,key,set(cluster_state(db,key))-{id},at)
             db.execute(f'DELETE FROM {table} WHERE id=?', (id,))
 
-    def save_resource_location(self, key, assignment):
+    def save_resource_location(self, key, assignment, linked=()):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            apply_resource_room(db,key,assignment.room_id,self.clock())
+            at = self.clock()
+            for member in (key,*linked):
+                apply_resource_room(db,member,assignment.room_id,at)
 
     def save_resource_order(self, order, machines):
         with self.connect() as db:
@@ -358,6 +363,7 @@ class History:
             apply_resource_assignees(db,key,(),False,at,reason='removed')
             apply_resource_room(db,key,None,at)
             apply_resource_clusters(db,key,(),at)
+            apply_resource_tasks(db,key,(),at)
             record_change(db,key,at,'lifecycle','registered',None)
             unlink_resource(db,key)
             if resource is not None:

@@ -1,5 +1,6 @@
 """Verify planning routes and legacy chart navigation through the in-process API."""
 import argparse
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -64,6 +65,121 @@ def check_schedule(browser):
                 page.close()
 
 
+def check_canvas(browser):
+    with TemporaryDirectory() as temporary:
+        clock = [NOW-60_000]
+        machines = tuple(Machine(id=id,name=name,mode='ssh',ssh_alias=id+'.invalid',expected_host_id=key*32,enabled=False)
+                         for id,name,key in [('fixture','Compute Fixture','a'),('other','Other Fixture','b')])
+        config = Config(data_dir=Path(temporary),machines=machines)
+        monitor = Monitor(config,clock=lambda:clock[0])
+        with TestClient(create_app(config,monitor=monitor),base_url=ORIGIN) as client:
+            def make(endpoint, name):
+                return client.post(endpoint,json={'name':name}).json()['id']
+            room1,room2 = [make('/api/rooms',name) for name in ('Room One','Room Two')]
+            ca,cb = [make('/api/clusters',name) for name in ('Cluster A','Cluster B')]
+            p1,p2 = [make('/api/people',name) for name in ('Person One','Person Two')]
+            client.put('/api/resources/fixture/room',json={'room_id':room1}).raise_for_status()
+            client.put('/api/resources/other/room',json={'room_id':room2}).raise_for_status()
+            client.put('/api/machines/fixture/assignees',json={'person_ids':[p1]}).raise_for_status()
+            note = client.post('/api/tasks',json={'title':'Fixture Note','owner_person_id':p2}).json()
+            coords = {
+              'room:'+room1:dict(x=30,y=30,w=290,h=310),'room:'+room2:dict(x=345,y=30,w=305,h=310),
+              'cluster:'+ca:dict(x=340,y=44,w=210,h=160),'cluster:'+cb:dict(x=365,y=70,w=250,h=170),
+              'machine:fixture':dict(x=60,y=135,w=208,h=140),'machine:other':dict(x=415,y=222,w=208,h=140),
+            }
+            clock[0] = NOW
+            browser_page, errors = open_api_page(browser,client)
+            page = browser_page
+            page.set_viewport_size({'width':1440,'height':1050})
+            page.evaluate("(coords) => localStorage.setItem('wattline.allocate.layout.v1',JSON.stringify(coords))",coords)
+            page.reload()
+            try:
+                page.locator('[data-workspace-allocate]').click()
+                expect(page.locator('#allocation-stage [data-machine-target=fixture]')).to_have_count(1)
+                expect(page.locator('.allocation-cluster')).to_have_count(2)
+                expect(page.locator('.allocation-room').first).to_have_css('border-top-style','solid')
+                expect(page.locator('.allocation-cluster').first).to_have_css('border-top-style','dashed')
+                item = page.locator('#allocation-stage [data-canvas-item="machine:fixture"]')
+                item.focus()
+                page.keyboard.press('Enter')
+                expect(item).to_be_focused()
+                x = item.bounding_box()['x']
+                page.keyboard.press('ArrowRight')
+                assert abs(item.bounding_box()['x'] - x - 20) < 1
+                expect(page.locator('#allocation-save')).to_be_disabled()
+                page.keyboard.press('m')
+                expect(page.locator('#allocation-edit-dialog')).to_be_visible()
+                page.keyboard.press('Escape')
+                expect(item).to_be_focused()
+                page.keyboard.press('Escape')
+                expect(item).to_have_attribute('aria-pressed','false')
+                stage = page.locator('#allocation-stage').bounding_box()
+                loc = item.bounding_box()
+                x,y = loc['x']+loc['width']/2,loc['y']+loc['height']/2
+                page.mouse.move(x,y)
+                page.mouse.down()
+                page.mouse.move(stage['x']+441,stage['y']+86,steps=12)
+                page.mouse.up()
+                expect(page.locator('#allocation-popover')).to_be_visible()
+                expect(page.locator('#allocation-popover input[type=checkbox]')).to_have_count(2)
+                page.locator('#allocation-undo-move').click()
+                expect(page.locator('#allocation-popover')).to_be_hidden()
+                expect(page.locator('#allocation-save')).to_be_disabled()
+
+                page.locator('#allocation-pool-tasks').click()
+                token = page.locator('[data-canvas-item="task:'+note['id']+'"]')
+                expect(token).to_be_visible()
+                token.focus()
+                page.keyboard.press('Space')
+                expect(token).to_be_focused()
+                expect(page.locator('#allocation-quick-form')).to_be_visible()
+                page.keyboard.press('Escape')
+                dest = page.locator('#allocation-stage [data-machine-target=fixture]')
+                token.drag_to(page.locator('#allocation-viewport'), target_position={'x':14,'y':410})
+                expect(page.locator('#allocation-status')).to_contain_text('只能拖入')
+                expect(page.locator('#allocation-save')).to_be_disabled()
+                token.drag_to(dest, target_position={'x':100,'y':25})
+                expect(dest.locator('.alloc-tag.task_ids')).to_contain_text('Fixture Note')
+                expect(page.locator('#allocation-save')).to_be_enabled()
+                page.keyboard.press('Control+z')
+                expect(page.locator('#allocation-save')).to_be_disabled()
+                page.keyboard.press('Control+Shift+z')
+                expect(page.locator('#allocation-save')).to_be_enabled()
+                with page.expect_response(lambda response: '/api/allocations/batch' in response.url) as saved:
+                    page.locator('#allocation-save').click()
+                assert saved.value.status == 200
+                result = {row['id']:row for row in client.get('/api/snapshot').json()['machines']}['fixture']
+                assert [row['id'] for row in result['assigned_users']] == [p1] and result['task_ids'] == [note['id']]
+                assert [row['person_id'] for row in client.get('/api/schedule/machines').json()['machines'][0]['spans']] == [p1]
+
+                for width in (390,320):
+                    page.set_viewport_size({'width':width,'height':850})
+                    expect(page.locator('#allocation-mobile')).to_be_visible()
+                    assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+                    assert len(page.locator('#rail-links button').all()) == 5
+                    assert all(button.bounding_box()['height'] >= 44 and button.bounding_box()['width'] >= 44
+                               for button in page.locator('#rail-links button').all())
+                    narrow = page.locator('#allocation-mobile [data-allocation-edit=fixture]')
+                    assert narrow.bounding_box()['height'] >= 44
+                narrow.click()
+                editor = page.locator('#allocation-edit-dialog')
+                editor.locator(f'[name=person_ids][value="{p2}"]').check()
+                editor.locator('[type=submit]').click()
+                expect(editor).to_be_hidden()
+                expect(narrow).to_be_focused()
+                client.put('/api/machines/fixture/assignees',json={'person_ids':[]}).raise_for_status()
+                with page.expect_response(lambda response: '/api/allocations/batch' in response.url) as conflict:
+                    page.locator('#allocation-save').click()
+                assert conflict.value.status == 409
+                expect(page.locator('#allocation-conflict-dialog')).to_be_visible()
+                expect(page.locator('.allocation-diff')).to_contain_text('Person Two')
+                page.locator('#allocation-drop-conflicts').click()
+                expect(page.locator('#allocation-save')).to_be_disabled()
+                assert not errors, errors
+            finally:
+                page.close()
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser')
@@ -71,4 +187,6 @@ if __name__ == '__main__':
     with sync_playwright() as p:
         with p.chromium.launch(executable_path=args.browser) as browser:
             check_schedule(browser)
+            check_canvas(browser)
+            print("PASS: canvas geometry, keyboard, real note drag, atomic persistence, conflict dialog, narrow editor and navigation")
             print('PASS: live API timetable, parallel lanes, independent anomaly, pre-tracking dates, narrow cards and existing detail charts')

@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .access import archive_client, authorize_server
+from .allocations import AllocationBatch, AllocationConflict, AllocationReference, TaskNote
 from .collector import CollectionError
 from .config import (
     AliasUpdate, GlobalConfiguration, MachineAssignees, MachineId, MachineOrder, MachineRegistration,
@@ -119,7 +120,11 @@ def create_app(config, *, monitor=None):
 
     @app.get('/api/snapshot')
     async def snapshot():
-        snapshot = service.snapshot()
+        try:
+            snapshot = await service.snapshot_with_revisions()
+        except (OSError, sqlite3.Error):
+            # Metrics can remain available when allocation state is unreadable.
+            snapshot = service.snapshot()
         if config.ssh_login_feeds:
             for machine in snapshot['machines']:
                 machine['ssh_evidence'] = await ssh_evidence(machine)
@@ -362,6 +367,46 @@ def create_app(config, *, monitor=None):
             raise HTTPException(404, 'group_missing') from error
         except (OSError, sqlite3.Error) as error:
             raise HTTPException(503, 'historical_metrics_unavailable') from error
+
+    @app.post('/api/allocations/batch', dependencies=[Depends(same_origin_json)])
+    async def allocate(batch: AllocationBatch):
+        try:
+            return await service.allocate(batch)
+        except AllocationConflict as error:
+            raise HTTPException(409,{'code':'allocation_conflict','items':error.items}) from error
+        except AllocationReference as error:
+            code = 404 if error.code == 'resource_missing' else 409
+            raise HTTPException(code,{'code':error.code,'resource':error.resource}) from error
+        except (OSError, sqlite3.Error) as error:
+            raise HTTPException(503,'allocation_unavailable') from error
+
+    @app.get('/api/tasks')
+    async def tasks():
+        try:
+            return await service.task_list()
+        except (OSError, sqlite3.Error) as error:
+            raise HTTPException(503,'allocation_unavailable') from error
+
+    async def task_change(id=None, body=None):
+        try:
+            return await service.change_task(id,body)
+        except AllocationReference as error:
+            raise HTTPException(404 if error.code == 'task_missing' else 409,error.code) from error
+        except (OSError, sqlite3.Error) as error:
+            raise HTTPException(503,'allocation_unavailable') from error
+
+    @app.post('/api/tasks', status_code=201, dependencies=[Depends(same_origin_json)])
+    async def create_task(body: TaskNote):
+        return await task_change(body=body)
+
+    @app.put('/api/tasks/{id}', dependencies=[Depends(same_origin_json)])
+    async def edit_task(id: MachineId, body: TaskNote):
+        return await task_change(id,body)
+
+    @app.delete('/api/tasks/{id}', status_code=204, dependencies=[Depends(same_origin_json)])
+    async def remove_task(id: MachineId, body: MachineRemoval):
+        await task_change(id)
+        return Response(status_code=204)
 
     @app.get('/api/schedule/machines')
     async def usage_schedule(

@@ -1,6 +1,7 @@
 import json
 import sqlite3
 
+from .allocations import TASK_SCHEMA
 from .assignment_history import migrate_history, now_ms
 from .config import normalize_person_name
 from .feishu_store import FEISHU_SCHEMA
@@ -8,7 +9,7 @@ from .groups import GROUP_SCHEMA
 from .resources import RESOURCE_SCHEMA
 
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 GPU_DESCRIPTOR_FIELDS = ('index','name','bus_id','memory_total_mib')
 GPU_SAMPLE_FIELDS = ('utilization_percent','memory_used_mib','temperature_c','power_w',
                      'power_kind','power_limit_w','state','process_visibility')
@@ -85,10 +86,32 @@ def verify_schema_invariants(db, version):
     if version >= 15:
         tables.update(('assignment_history_meta','resource_assignment_spans','resource_change_log'))
         indexes.update(('assignment_open_person','assignment_open_shared','assignment_resource_window','resource_change_revision'))
+    if version >= 16:
+        tables.update(('work_tasks','resource_tasks'))
+        indexes.add('resource_tasks_task')
     required = {('table', name) for name in tables} | {('index', name) for name in indexes}
     missing = required - objects
     if missing:
         raise IncompatibleSchema('Incomplete Wattline schema: ' + ', '.join(name for _,name in sorted(missing)))
+    milestones = {
+        14: {'feishu_channel':('id','destination','enabled_at'),
+             'feishu_delivery':('alert','phase','label','observed_at','attempts','next_at','sent_at'),
+             'feishu_seen':('digest','expires_at')},
+        15: {'assignment_history_meta':('id','tracking_enabled_at'),
+             'resource_assignment_spans':('id','resource_kind','resource_key','entry_kind','person_id',
+               'person_name_snapshot','started_at','start_known','observed_baseline_at','ended_at',
+               'end_reason','source_via','actor_login','batch_id'),
+             'resource_change_log':('id','resource','at','field','before_json','after_json','source_via','actor_login','batch_id')},
+        16: {'work_tasks':('id','title','note','owner_person_id','created_at'),
+             'resource_tasks':('resource_kind','resource_key','task_id')},
+    }
+    for milestone, columns in milestones.items():
+        if version < milestone:
+            continue
+        for table, expected in columns.items():
+            actual = tuple(row[1] for row in db.execute(f'PRAGMA table_info({table})'))
+            if actual != expected:
+                raise IncompatibleSchema(f'Unexpected Wattline table structure: {table}')
     if version >= 15 and not db.execute(
         'SELECT 1 FROM assignment_history_meta WHERE id=1 AND tracking_enabled_at>=0'
     ).fetchone():
@@ -151,6 +174,9 @@ def prepare_schema(db, clock=now_ms):
             db.execute(statement)
     if version < 15:
         migrate_history(db, clock())
+    if version < 16:
+        for statement in TASK_SCHEMA:
+            db.execute(statement)
     verify_schema_invariants(db, SCHEMA_VERSION)
     db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 

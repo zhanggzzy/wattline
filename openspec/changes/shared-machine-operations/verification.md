@@ -54,3 +54,7 @@ a denied real client, enabled SSH exports, and real Feishu permission and
 delivery remain untested. Server ingress used an in-process proxy fixture.
 Five visible navigation targets require the M2/M3 pages and are checked
 in the final candidate. Independent code review and integration remain open.
+
+Final five-item navigation and candidate regressions are recorded in
+`../freeform-allocation-canvas/verification.md`. Exact M1 checkpoint:
+`4c31296d9e34e4e736b09d97671baa5852cea3b7`.

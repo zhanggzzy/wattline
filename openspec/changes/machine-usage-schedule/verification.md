@@ -24,3 +24,7 @@ candidate. The anomaly track uses the existing persisted alert intervals,
 whose lifetime is independent of assignment spans. The timetable does not
 start archive jobs or infer history before tracking. No real service,
 deployment, SSH, or Feishu connection was used. Independent review is open.
+
+Exact M2 checkpoint: `c75027054dd8a4c60225a8a57a8b30e0ff53a349`.
+The complete final regression run is in
+`../freeform-allocation-canvas/verification.md`.

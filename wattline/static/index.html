@@ -89,7 +89,13 @@
       <h3 id="machine-placement-heading" data-i18n="configuration_placement" hidden>归属</h3>
       <label id="registration-room" hidden><span data-i18n="rooms">机房</span><select name="room_id" disabled></select></label>
       <p id="machine-clusters" hidden></p>
-      <label id="registration-user"><span data-i18n="assignees">使用人</span><select name="resource_user"></select></label>
+      <fieldset id="registration-user" class="registration-picker">
+        <legend data-i18n="assignees">使用者</legend>
+        <label class="check-label"><input type="checkbox" name="shared"><span data-i18n="shared_user">共享</span></label>
+        <label><span data-i18n="people_search">搜索人员</span><input id="registration-user-search" type="search"></label>
+        <p id="registration-user-count" role="status"></p>
+        <div id="registration-user-options" class="assignee-options"></div>
+      </fieldset>
       <section id="idle-memory-tolerance-field" class="configuration-section" hidden>
         <h3 data-i18n="configuration_gpu">Linux GPU 占用</h3>
         <label><span data-i18n="idle_memory_tolerance_mib">空闲显存容差（MiB）</span><input name="idle_memory_tolerance_mib" type="number" min="0" step="any" disabled aria-describedby="idle-memory-tolerance-help" data-i18n-placeholder="configuration_inherit"></label>
@@ -117,17 +123,13 @@
   <form id="assignee-form">
     <h2 id="assignee-title" data-i18n="assignees">使用者</h2>
     <p id="assignee-machine"></p>
-    <label id="assignee-mode-field"><span data-i18n="resource_user_mode">使用人</span><select id="assignee-mode">
-      <option value="unset" data-i18n="unassigned">未设置</option>
-      <option value="shared" data-i18n="shared_user">共享</option>
-      <option value="person" data-i18n="individual_user">指定人员</option>
-      <option value="legacy" data-i18n="legacy_users">原有多人</option>
-    </select></label>
+    <label class="check-label"><input type="checkbox" id="assignee-shared"><span data-i18n="shared_user">共享</span></label>
+    <label><span data-i18n="people_search">搜索人员</span><input id="assignee-search" type="search"></label>
     <div class="assignee-picker-head">
       <p data-i18n="choose_from_people_directory">从人员名单选择</p>
       <p id="assignee-count" role="status" aria-live="polite"></p>
     </div>
-    <fieldset id="assignee-options" aria-label="使用者" data-i18n-aria-label="assignees"></fieldset>
+    <fieldset id="assignee-options" class="assignee-options" aria-label="使用者" data-i18n-aria-label="assignees"></fieldset>
     <div class="people-actions">
       <button id="assignee-manage" type="button" class="control" data-i18n="people_directory">人员名单</button>
       <button id="assignee-clear" type="button" class="control" data-i18n="clear_selection">清空选择</button>

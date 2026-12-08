@@ -16,15 +16,22 @@ class StorageSettings(BaseModel):
     adapter: str | None = Field(default=None, pattern=r'^[a-zA-Z0-9_-]{1,40}$')
     enabled: bool = True
     person_id: PersonId | None = None
+    person_ids: tuple[PersonId, ...] = ()
     shared: bool = False
     room_id: MachineId | None = None
 
     @model_validator(mode='after')
     def validate_settings(self):
         self.name = normalize_person_name(self.name)
-        if not self.name or (self.shared and self.person_id is not None):
+        if (not self.name or self.person_id is not None and 'person_ids' in self.model_fields_set
+                or self.shared and (self.person_id is not None or self.person_ids)
+                or len(set(self.person_ids)) != len(self.person_ids)):
             raise ValueError('invalid_storage_settings')
         return self
+
+    @property
+    def assignment_ids(self):
+        return (self.person_id,) if self.person_id is not None else self.person_ids
 
 
 Bytes = Annotated[int, Field(strict=True, ge=0, le=2**63-1)]

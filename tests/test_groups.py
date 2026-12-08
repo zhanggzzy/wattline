@@ -1,3 +1,5 @@
+from legacy_fixture import drop_post_v13_fixture_tables
+
 from fastapi.testclient import TestClient
 
 from wattline.app import create_app
@@ -202,6 +204,7 @@ def test_layered_configuration_keeps_legacy_values_and_group_writes_atomic(tmp_p
                        ('compute:'+first.history_key,'east','compute:'+second.history_key,'west'))
             db.execute('INSERT INTO cluster_resources(cluster,resource) VALUES (?,?),(?,?)',
                        ('across','compute:'+first.history_key,'across','compute:'+second.history_key))
+            drop_post_v13_fixture_tables(db)
             db.execute('PRAGMA user_version=10')
     finally:
         history.close()

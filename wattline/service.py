@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 from .archive_analysis import ARCHIVE_ANALYSIS_IDLE_SECONDS, ArchiveAnalysis, archive_bounds
 from .collector import CollectionError, Collector, cpu_percent
 from .config import DEFAULT_IDLE_MEMORY_TOLERANCE_MIB, DEFAULT_SSH_CONNECT_TIMEOUT, Machine, MachineSettings
+from .history_schema import IncompatibleSchema
 from .groups import compute_key, group_history_data, storage_key, summarize_resources
 from .history import DAY_MS, GPU_FIELDS, History, HistoryInUse, MAX_POINTS, WARM_HOURS, WARM_MS, downsample
 from .machine_views import SCOPED_METRICS, SourceObservation, machine_resource_metrics, preferred_observation
@@ -214,6 +215,8 @@ class Monitor:
     async def start(self):
         try:
             await self.load_registry()
+        except IncompatibleSchema:
+            raise
         except (OSError, sqlite3.Error) as error:
             self.storage_failure(error)
         self.archive_task = asyncio.create_task(self.archive(), name='history:archive')
@@ -289,7 +292,8 @@ class Monitor:
         self.pending_removals.add(identity)
         self.machines.pop(machine.id)
         for selection in tuple(self.archive_analyses):
-            if selection == identity or isinstance(selection, tuple) and any(key == identity for key,_ in selection):
+            source = selection[1] if isinstance(selection, tuple) and isinstance(selection[0], str) else selection
+            if source == identity or isinstance(source, tuple) and any(key == identity for key,_ in source):
                 self.discard_archive_analysis(selection)
         self.forget_resource(compute_key(identity))
         self.shared_users.discard(identity)
@@ -468,9 +472,9 @@ class Monitor:
                 previous is None or settings.adapter != previous.adapter
             ):
                 raise CollectionError('conflict', 'storage_adapter_unavailable')
-            people = () if settings.person_id is None else (settings.person_id,)
+            people = settings.assignment_ids
             assignment = (people, settings.shared) if previous is None or {
-                'person_id','shared'
+                'person_id','person_ids','shared'
             } & settings.model_fields_set else None
             self.validate_people(people)
             location = self.check_location(settings)
@@ -719,12 +723,12 @@ class Monitor:
                 request.host, request.ssh_user, request.ssh_connect_timeout_seconds, **options)
         if request.target_os == 'windows' and not identity.ssh_host_key:
             raise CollectionError('unknown', '无法核实 Windows 节点的 ED25519 SSH 主机密钥')
-        values = request.model_dump(exclude={'host', 'ssh_user', 'target_os', 'shared', 'person_id'}, exclude_unset=True)
+        values = request.model_dump(exclude={'host', 'ssh_user', 'target_os', 'shared', 'person_id', 'person_ids'}, exclude_unset=True)
         values.setdefault('interval_seconds', self.config.interval_seconds)
         settings = MachineSettings.model_validate(values)
         async with self.settings_lock:
             self.check_registration(request.host, request.ssh_user)
-            people = () if request.person_id is None else (request.person_id,)
+            people = request.assignment_ids
             self.validate_people(people)
             self.check_location(settings)
             history_id, pins = await self.resolve_collision(request, identity)
@@ -807,22 +811,28 @@ class Monitor:
         sources = self.history_selection(machine, source)
         return self.history_sources(sources) if len(sources) > 1 else sources[0].history_key
 
-    def archive_analysis(self, machine, *, start=False, source=None):
+    def archive_analysis(self, machine, *, start=False, source=None, owner=None):
         identity = self.archive_selection(machine, source)
         if not self.registry_loaded:
             raise OSError('指标库暂不可读')
-        job = self.archive_analyses.get(identity)
+        key = (owner, identity) if owner is not None else identity
+        job = self.archive_analyses.get(key)
         if start and (job is None or job.status in ('empty','failed')):
-            self.discard_archive_analysis(identity)
-            job = self.archive_analyses[identity] = ArchiveAnalysis()
-            job.task = asyncio.create_task(self.prepare_archive_analysis(identity, job))
+            if owner is not None and job is None and (
+                sum(isinstance(other, tuple) and other[0] == owner for other in self.archive_analyses) >= 2
+                or len(self.archive_analyses) >= 8
+            ):
+                raise OSError('Too many archive workspaces')
+            self.discard_archive_analysis(key)
+            job = self.archive_analyses[key] = ArchiveAnalysis()
+            job.task = asyncio.create_task(self.prepare_archive_analysis(identity, key, job))
         if job is None:
             raise KeyError(machine)
         if start and job.status != 'preparing':
-            self.keep_archive_analysis(identity, job)
+            self.keep_archive_analysis(key, job)
         return job.view(self.archive_zone)
 
-    async def prepare_archive_analysis(self, identity, job):
+    async def prepare_archive_analysis(self, identity, key, job):
         loop = asyncio.get_running_loop()
 
         def progress(percent):
@@ -841,7 +851,8 @@ class Monitor:
         except (*PURGE_ERRORS, OverflowError) as error:
             job.status = 'failed'
             log.warning('监控归档分析未完成 (%s)', type(error).__name__)
-        self.keep_archive_analysis(identity, job)
+        if self.archive_analyses.get(key) is job:
+            self.keep_archive_analysis(key, job)
 
     def keep_archive_analysis(self, identity, job):
         if job.expiry is not None:
@@ -862,28 +873,30 @@ class Monitor:
             if not job.read_lock.locked():
                 job.close()
 
-    async def archive_analysis_series(self, machine, metric, first, last, *, source=None, scope=None, machine_view=False):
+    async def archive_analysis_series(self, machine, metric, first, last, *, source=None, scope=None,
+                                      machine_view=False, owner=None):
         identity = self.archive_selection(machine, source)
         machine_view = machine_view and source is None and scope is None and metric in SCOPED_METRICS
         if not machine_view and scope is None and isinstance(identity, tuple) and metric in SCOPED_METRICS:
             canonical = next(node for node in self.machines.values() if node.history_key == identity[0][0])
             scope = self.source_observations[canonical.id].scope
-        job = self.archive_analyses.get(identity)
+        key = (owner, identity) if owner is not None else identity
+        job = self.archive_analyses.get(key)
         if job is None or job.status != 'ready':
             raise KeyError(machine)
         start, end = archive_bounds(first, last, self.archive_zone)
         stale = round(self.config.stale_seconds * 1000)
         async with job.read_lock:
-            if self.archive_analyses.get(identity) is not job:
+            if self.archive_analyses.get(key) is not job:
                 raise KeyError(machine)
             try:
                 result = await offload(job.series, metric, start, end, stale, scope, machine_view)
-                if self.archive_analyses.get(identity) is not job:
+                if self.archive_analyses.get(key) is not job:
                     raise KeyError(machine)
                 return result
             finally:
-                if self.archive_analyses.get(identity) is job:
-                    self.keep_archive_analysis(identity, job)
+                if self.archive_analyses.get(key) is job:
+                    self.keep_archive_analysis(key, job)
                 else:
                     job.close()
 

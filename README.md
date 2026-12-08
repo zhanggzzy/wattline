@@ -31,6 +31,9 @@ registrations. A file-configured Windows SSH target uses its SMBIOS UUID in
 To roll back to a binary released before Windows support, use a consistent
 pre-upgrade data backup if Windows registrations were created.
 
+For opt-in shared access, see [private team deployment](docs/team-deployment.md) and
+[optional Feishu notifications](docs/feishu.md).
+
 Daily history maintenance runs at 03:00 in the configured archive_timezone (UTC by default). The [example configuration](config.example.json) can be copied and customized locally.
 
 ### Reuse SSH connections for Linux polling
@@ -122,7 +125,7 @@ observation scope, capacity and health. An adapter may also report throughput,
 pools, members and verified logical children. The browser check injects a
 synthetic adapter. Vendor integrations require a separate adapter.
 
-Use **分组与人员 / Groups and people** to maintain rooms, clusters and the
+Use **资源管理 / Resource management** to maintain rooms, clusters and the
 directory. A device can belong to one room and multiple clusters. Room and
 cluster pages link to each other and list their devices. Removing a group
 detaches its links and preserves device records and history.

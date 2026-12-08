@@ -2,11 +2,12 @@ import json
 import sqlite3
 
 from .config import normalize_person_name
+from .feishu_store import FEISHU_SCHEMA
 from .groups import GROUP_SCHEMA
 from .resources import RESOURCE_SCHEMA
 
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 GPU_DESCRIPTOR_FIELDS = ('index','name','bus_id','memory_total_mib')
 GPU_SAMPLE_FIELDS = ('utilization_percent','memory_used_mib','temperature_c','power_w',
                      'power_kind','power_limit_w','state','process_visibility')
@@ -53,17 +54,53 @@ ARCHIVE_SCHEMA = (
 )
 
 
+V13_TABLES = frozenset('''
+    alerts cluster_resources clusters cold_archives global_configuration gpu_descriptors
+    gpu_generations gpu_ticks history_devices history_machines history_maintenance host_ticks
+    machine_aliases machine_assignees machine_observations machine_order machine_settings
+    machine_ssh_pins pending_machine_removals people removed_config_machines resource_order
+    resource_rooms rooms shared_users storage_resources storage_ticks warm_gpu_ticks warm_host_ticks
+'''.split())
+V13_INDEXES = frozenset('''
+    active_resource_alert alerts_last_at cluster_resources_resource gpu_ticks_device host_ticks_at
+    machine_assignees_person resource_rooms_room storage_ticks_at warm_host_ticks_at
+'''.split())
+
+
+class IncompatibleSchema(sqlite3.DatabaseError):
+    """This database cannot be opened by this binary."""
+
+
+def verify_schema_invariants(db, version):
+    objects = set(db.execute("SELECT type,name FROM sqlite_master WHERE type IN ('table','index')"))
+    if objects & {('table','machine_claims'), ('table','machine_claim_audit')}:
+        raise IncompatibleSchema('Retired AN-310 candidate schema. Restore the pre-upgrade v13 backup.')
+    if version < 13:
+        return
+    tables, indexes = set(V13_TABLES), set(V13_INDEXES)
+    if version >= 14:
+        tables.update(('feishu_channel','feishu_delivery','feishu_seen'))
+        indexes.update(('feishu_delivery_due','feishu_seen_expiry'))
+    required = {('table', name) for name in tables} | {('index', name) for name in indexes}
+    missing = required - objects
+    if missing:
+        raise IncompatibleSchema('Incomplete Wattline schema: ' + ', '.join(name for _,name in sorted(missing)))
+    if 'ssh_poll_reuse' not in {column[1] for column in db.execute('PRAGMA table_info(global_configuration)')}:
+        raise IncompatibleSchema('Incomplete Wattline schema: global_configuration.ssh_poll_reuse')
+
+
 def prepare_schema(db):
+    db.execute('BEGIN IMMEDIATE')
     version = db.execute('PRAGMA user_version').fetchone()[0]
+    verify_schema_invariants(db, version)
     if version == SCHEMA_VERSION:
         return
-    if version not in (0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
-        raise sqlite3.DatabaseError('监控历史库版本不受支持')
-    db.execute('BEGIN IMMEDIATE')
+    if version not in (0, *range(2, SCHEMA_VERSION)):
+        raise IncompatibleSchema('监控历史库版本不受支持')
     if version == 0:
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if tables and tables != {'host_ticks', 'gpu_ticks'}:
-            raise sqlite3.DatabaseError('监控历史库结构无法识别')
+            raise IncompatibleSchema('监控历史库结构无法识别')
         for statement in (*HOT_SCHEMA, *ARCHIVE_SCHEMA):
             db.execute(statement)
     if version < 3:
@@ -101,6 +138,10 @@ def prepare_schema(db):
     if version < 13:
         db.execute("""ALTER TABLE global_configuration ADD COLUMN ssh_poll_reuse INTEGER
                       CHECK(ssh_poll_reuse IN (0, 1))""")
+    if version < 14:
+        for statement in FEISHU_SCHEMA:
+            db.execute(statement)
+    verify_schema_invariants(db, SCHEMA_VERSION)
     db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 
 

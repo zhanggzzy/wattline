@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
 import base64
 import binascii
 from datetime import date
@@ -14,18 +15,26 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .access import archive_client, authorize_server
 from .collector import CollectionError
 from .config import (
     AliasUpdate, GlobalConfiguration, MachineAssignees, MachineId, MachineOrder, MachineRegistration,
     MachineRemoval, MachineSettings, PersonName,
 )
+from .feishu import AlertNotifier, GroupBot
 from .groups import ClusterSettings, ResourceLocation, ResourceOrder, RoomSettings
 from .history import GPU_METRICS, HOST_METRICS, OVERVIEW_METRICS, WARM_HOURS
 from .resources import StorageSettings
-from .service import Monitor
+from .service import Monitor, offload
+from .ssh_evidence import read_events
 
 
 STATIC = Path(__file__).with_name('static')
+
+
+async def stop_channel(task):
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 def same_origin_json(request: Request):
@@ -37,6 +46,8 @@ def same_origin_json(request: Request):
 
 def create_app(config, *, monitor=None):
     service = monitor if monitor is not None else Monitor(config)
+    notifier = AlertNotifier(service, config.feishu.webhook) if config.feishu.webhook else None
+    bot = GroupBot(service, config.feishu.bot) if config.feishu.bot else None
     password = None
     if config.viewer_password_file is not None:
         password = config.viewer_password_file.read_bytes().rstrip(b'\r\n')
@@ -48,21 +59,27 @@ def create_app(config, *, monitor=None):
     async def lifespan(app):
         try:
             await service.start()
-            yield
+            async with AsyncExitStack() as stack:
+                for channel in (notifier, bot):
+                    if channel:
+                        task = asyncio.create_task(channel.run())
+                        stack.push_async_callback(stop_channel, task)
+                yield
         finally:
             await service.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'], www_redirect=False)
+    if config.server is None:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'], www_redirect=False)
     app.mount('/static', StaticFiles(directory=STATIC), name='static')
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):
         errors = error.errors()
-        if (request.url.path == '/api/configuration'
+        if (config.server is not None or request.url.path == '/api/configuration'
                 or any(item['loc'] == ('body', 'idle_memory_tolerance_mib') for item in errors)):
             # Invalid settings can contain non-finite values that JSON cannot echo.
-            error = RequestValidationError([{key: value for key, value in item.items() if key != 'input'}
+            error = RequestValidationError([{key: value for key, value in item.items() if key not in ('input','ctx')}
                                             for item in errors])
         return await request_validation_exception_handler(request, error)
 
@@ -76,7 +93,11 @@ def create_app(config, *, monitor=None):
                     accepted = hmac.compare_digest(base64.b64decode(credential, validate=True), expected)
                 except (binascii.Error, ValueError):
                     pass
-        if accepted:
+        if config.server is not None:
+            response = authorize_server(request, config.server)
+            if response is None:
+                response = await call_next(request)
+        elif accepted:
             response = await call_next(request)
         else:
             response = PlainTextResponse('监控访问需要认证', status_code=401,
@@ -98,6 +119,27 @@ def create_app(config, *, monitor=None):
     @app.get('/api/snapshot')
     async def snapshot():
         snapshot = service.snapshot()
+        if config.ssh_login_feeds:
+            for machine in snapshot['machines']:
+                machine['ssh_evidence'] = await ssh_evidence(machine)
+        return await snapshot_alerts(snapshot)
+
+    async def ssh_evidence(machine):
+        unavailable = False
+        for source in machine['sources']:
+            node = service.machines.get(source['id'])
+            path = config.ssh_login_feeds.get(source['id'])
+            if not node or not path or node.mode != 'ssh' or node.target_os != 'linux' or source['scope'] == 'container':
+                continue
+            unavailable = True
+            evidence = service.source_observations.get(node.id)
+            if not evidence or evidence.scope != 'host' or not source['has_sample']:
+                continue
+            return await offload(read_events, path, node.expected_host_id, evidence.boot,
+                                 service.clock(), config.ssh_login_window_seconds * 1000)
+        return {'state': 'unavailable' if unavailable else 'disabled'}
+
+    async def snapshot_alerts(snapshot):
         try:
             snapshot['alerts'] = await service.alert_events(True, 3, 0)
         except (OSError, sqlite3.Error):
@@ -352,16 +394,17 @@ def create_app(config, *, monitor=None):
 
     @app.post('/api/machines/{machine}/archive-analysis', dependencies=[Depends(same_origin_json)])
     @app.get('/api/machines/{machine}/archive-analysis')
-    async def archive_analysis(machine: MachineId, request: Request, source: MachineId | None = None):
+    async def archive_analysis(machine: MachineId, request: Request, response: Response, source: MachineId | None = None):
         try:
-            return service.archive_analysis(machine, start=request.method == 'POST', source=source)
+            owner = archive_client(request, response) if config.server is not None else None
+            return service.archive_analysis(machine, start=request.method == 'POST', source=source, owner=owner)
         except KeyError as error:
             raise HTTPException(404, 'archive_analysis_missing') from error
         except OSError as error:
             raise HTTPException(503, 'historical_metrics_unavailable') from error
 
     @app.get('/api/machines/{machine}/archive-analysis/series')
-    async def archive_analysis_series(machine: MachineId, start: date, end: date, metric: str = 'cpu',
+    async def archive_analysis_series(machine: MachineId, request: Request, response: Response, start: date, end: date, metric: str = 'cpu',
                                       source: MachineId | None = None, scope: Literal['host','container'] | None = None,
                                       view: Literal['scoped','machine'] = 'scoped'):
         if machine not in service.machines:
@@ -369,8 +412,9 @@ def create_app(config, *, monitor=None):
         if start > end or metric not in HOST_METRICS:
             raise HTTPException(422, 'archive_analysis_invalid_range_or_metric')
         try:
+            owner = archive_client(request, response) if config.server is not None else None
             return await service.archive_analysis_series(machine, metric, start, end, source=source, scope=scope,
-                                                         machine_view=view == 'machine')
+                                                         machine_view=view == 'machine', owner=owner)
         except KeyError as error:
             raise HTTPException(409, 'archive_analysis_missing') from error
         except (OSError, sqlite3.Error, TypeError, ValueError) as error:

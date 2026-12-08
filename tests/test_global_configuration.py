@@ -1,3 +1,5 @@
+from legacy_fixture import drop_post_v13_fixture_tables
+
 from concurrent.futures import ThreadPoolExecutor
 import json
 import sqlite3
@@ -44,6 +46,7 @@ def test_ssh_override_precedence_and_persistence_with_v12_data(tmp_path, configu
         with history.connect() as db:
             db.execute('ALTER TABLE global_configuration DROP COLUMN ssh_poll_reuse')
             db.execute('UPDATE global_configuration SET idle_memory_tolerance_mib=384 WHERE id=1')
+            drop_post_v13_fixture_tables(db)
             db.execute('PRAGMA user_version=12')
     finally:
         history.close()

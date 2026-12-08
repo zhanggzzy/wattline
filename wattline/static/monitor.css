@@ -120,7 +120,7 @@
   .status { display: inline-flex; align-items: center; gap: 5px; border-radius: 20px; padding: 3px 7px; white-space: nowrap; font-size: 12px; font-weight: 675; color: #536762; background: #eaf0ed; line-height: 1.5; }
   .status-dot { width: 6px; height: 6px; border-radius: 50%; background: #92a69f; flex: 0 0 auto; }
   .status .status-dot { background: currentColor; }
-  .status.normal, .status.free { color: #116953; background: #e3f3ea; }
+  .status.normal { color: #116953; background: #e3f3ea; }
   .status.warning, .status.unknown { color: #835209; background: #fff0d9; }
   .status.offline { color: #a5423e; background: #fae9e7; }
   .status.occupied { color: #37598c; background: #e9f0fc; }
@@ -623,4 +623,21 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
   .group-summary .resource-table tr { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); border: 1px solid var(--line); border-radius: 8px; margin-block: 8px; }
   .group-summary .resource-table td { display: block; border: 0; padding: 8px; }
   .group-summary .resource-table td::before { display: block; content: attr(data-label); font-size: .8rem; font-weight: 600; }
+}
+
+.status.free { color: #52657a; background: #eaf0f7; }
+.ssh-evidence { margin-block: 16px; }
+.ssh-evidence ul { max-height: 13rem; overflow: auto; }
+.assignee-options { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; padding: 3px; }
+.registration-picker { min-width: 0; }
+.manage-machine-list { list-style: none; padding: 0; display: grid; gap: 7px; }
+.manage-machine-list li { display: flex; flex-wrap: wrap; gap: 8px; }
+.manage-machine-list .control { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 730px) {
+  .shell:not(.rail-collapsed) .rail-links { display: grid; grid-template-columns: repeat(5,minmax(44px,1fr)); gap: 3px; }
+  .shell:not(.rail-collapsed) .rail-links .rail-nav { flex-direction: column; gap: 2px; padding: 3px; text-align: center; min-height: 44px; font-size: 11px; }
+  .rail-links strong { overflow-wrap: anywhere; line-height: 1.15; }
+  #registration-user input, #assignee-dialog .control, #assignee-dialog input[type=search],
+  #manage-tab-panel .control, .workspace-tabs [role=tab] { min-height: 44px; min-width: 44px; }
+  #registration-user .assignee-chip input { min-height: 0; min-width: 0; }
 }

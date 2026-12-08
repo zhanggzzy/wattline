@@ -122,7 +122,7 @@ class History:
         with self.connect() as db:
             db.execute("""INSERT INTO storage_resources VALUES (?,?)
                           ON CONFLICT(id) DO UPDATE SET settings=excluded.settings""",
-                       (id, settings.model_dump_json(exclude={'person_id', 'shared', 'room_id'})))
+                       (id, settings.model_dump_json(exclude={'person_id', 'person_ids', 'shared', 'room_id'})))
             if assignment is not None:
                 write_resource_users(db, id, *assignment)
             if closure:

@@ -314,7 +314,7 @@ def check_resources(browser):
             page.locator('[data-add-machine]').click()
             page.locator('[name=hardware_kind]').select_option('storage')
             page.locator('[name=storage_name]').fill('Synthetic NAS')
-            page.locator('[name=resource_user]').select_option('shared')
+            page.locator('#registration-user [name=shared]').check()
             page.locator('#machine-save').click()
             expect(page.locator('#page-heading')).to_have_text('Synthetic NAS')
             expect(page.locator('.page-title .status')).to_have_text('待接入采集')

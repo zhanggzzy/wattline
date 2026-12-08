@@ -1527,6 +1527,8 @@ def check_people_directory(browser):
                 db.execute(f"DROP TABLE {table}")
             db.execute("DROP TABLE machine_assignees")
             db.execute("DROP TABLE people")
+            for table in ("feishu_delivery", "feishu_seen", "feishu_channel"):
+                db.execute(f"DROP TABLE IF EXISTS {table}")
             db.execute("PRAGMA user_version=7")
         history.close()
 

@@ -189,7 +189,8 @@ const machineForId = (id, hosts = nodes()) =>
   hosts.find(node => node.id === id || node.sources?.some(source => source.id === id));
 const getHost = () => machineForId(state.machine);
 const sourceForId = (host, id) => host?.sources?.find(source => source.id === id);
-const configurationTarget = () => sourceForId(getHost(), machineForm.dataset.machine) ?? getHost();
+const configurationHost = () => machineForId(machineForm.dataset.machine);
+const configurationTarget = () => sourceForId(configurationHost(), machineForm.dataset.machine) ?? configurationHost();
 const historyScope = host => sourceForId(host, state.historySource)?.scope ?? null;
 const machineMetrics = host => host?.machine_metrics ?? host?.metrics;
 const getDevice = host => host?.devices.find(gpu => gpu.uuid === state.gpu);
@@ -821,6 +822,23 @@ function machineSourceList(host) {
     }).join('')}</ul></details>`;
 }
 
+function sshEvidenceContent(host) {
+  const evidence = host.ssh_evidence ?? {state:'disabled'};
+  const items = evidence.events ?? [];
+  const messages = {disabled:'ssh_evidence_disabled', unavailable:'ssh_evidence_unavailable',
+    empty:'ssh_evidence_empty', observed:'ssh_evidence_observed'};
+  const labels = {login:'ssh_event_login', logout:'ssh_event_logout'};
+  return `<h2>${t('ssh_evidence')}</h2><p>${t(messages[evidence.state])}</p>` +
+    (items.length ? `<ul>${items.map(event => {
+      const noLaterLogout = event.kind === 'login' && !items.some(other =>
+        other.account === event.account && other.kind === 'logout' && other.at >= event.at);
+      return `<li><b>${escape(event.account)}</b> · ${t(labels[event.kind])} · ${escape(time(event.at))}${noLaterLogout ? ' · '+t('ssh_no_logout') : ''}</li>`;
+    }).join('')}</ul>` : '');
+}
+function sshEvidenceCard(host) {
+  return `<section id="ssh-evidence" class="panel resource-panel ssh-evidence">${sshEvidenceContent(host)}</section>`;
+}
+
 function hostPage(host, device) {
   const statusBadge = status(host.status, machineStates[host.status]);
   const container = host.scope === 'container';
@@ -839,7 +857,7 @@ function hostPage(host, device) {
     <div class="title-actions"><span class="time">${t('last_valid_sample')} ${field('host-time')}</span>
     <button type="button" class="control" data-configure-machine ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button></div></section>
     ${typedResources() ? deviceAlerts(host) : ''}
-    ${!device ? machineSourceList(host) : ''}
+    ${!device ? machineSourceList(host)+sshEvidenceCard(host) : ''}
     ${container ? `<p class="message scope-note"><strong>${t('container_scope')}${containerSource ? ' · '+escape(containerSource) : ''}</strong>
       ${active.includes('gpu') ? t('container_gpu_scope_note') : ''}</p>` : ''}
     ${host.reason || host.warnings?.length ? '<p class="message">'+escape(reason(host))+'</p>' : ''}
@@ -1030,6 +1048,8 @@ function paint() {
   banner.hidden = warnings.length === 0;
   banner.textContent = warnings.join(' · ');
 
+  const evidence = byId('ssh-evidence');
+  if (evidence && host) evidence.innerHTML = sshEvidenceContent(host);
   const values = {};
   const scales = {};
   if (host) {
@@ -1670,8 +1690,9 @@ function openMachineDialog(host) {
   byId('machine-clusters').textContent = t('configuration_machine_clusters', {
     clusters:names.length ? new Intl.ListFormat(i18n.locale).format(names) : t('no_cluster'),
   });
-  byId('registration-user').hidden = Boolean(host) || !typedResources();
-  fields.resource_user.innerHTML = personOptions(true);
+  byId('registration-user').hidden = byId('registration-user').disabled = Boolean(host);
+  registrationSelection = new Set();
+  renderRegistrationOptions();
   updateResourceForm();
   machineError.hidden = true;
   machineDialog.showModal();
@@ -1742,10 +1763,9 @@ machineForm.addEventListener('submit', async event => {
   }
   if (fields.has('room_id')) settings.room_id = fields.get('room_id') || null;
   if (!storage && fields.has('hardware_kind')) settings.hardware_kind = fields.get('hardware_kind') || null;
-  if (!id && typedResources()) {
-    const user = fields.get('resource_user');
-    settings.shared = user === 'shared';
-    settings.person_id = user && !settings.shared ? Number(user) : null;
+  if (!id) {
+    settings.shared = fields.has('shared');
+    settings.person_ids = settings.shared ? [] : [...registrationSelection];
   }
   if (!id && !storage) {
     settings.host = fields.get('host').trim();
@@ -1800,7 +1820,8 @@ machineForm.addEventListener('submit', async event => {
 const assigneeDialog = byId('assignee-dialog');
 const assigneeForm = byId('assignee-form');
 const assigneeOptions = byId('assignee-options');
-const assigneeMode = byId('assignee-mode');
+const assigneeShared = byId('assignee-shared');
+const assigneeSearch = byId('assignee-search');
 const assigneeSave = byId('assignee-save');
 const assigneeCancel = byId('assignee-cancel');
 const assigneeClear = byId('assignee-clear');
@@ -1821,8 +1842,8 @@ function directoryPeople() {
   return [...(state.snapshot.people ?? [])].sort((a,b) => a.name.localeCompare(b.name, i18n.locale));
 }
 
-async function peopleRequest(path, method, body, invalidKey) {
-  const response = await fetch(path, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+async function peopleRequest(path, method, body, invalidKey, signal) {
+  const response = await fetch(path, {method, signal, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   if (response.status === 204) return null;
   const result = await response.json();
   if (response.ok) return result;
@@ -1842,55 +1863,77 @@ function showPeopleError(target, error) {
   target.hidden = false;
 }
 
-function selectedAssignees() {
-  return new Set([...assigneeOptions.querySelectorAll('input:checked')].map(input => Number(input.value)));
+let registrationSelection = new Set();
+let assigneeSelection = new Set();
+const registrationOptions = byId('registration-user-options');
+const registrationSearch = byId('registration-user-search');
+const registrationShared = machineForm.elements.shared;
+
+function pickerOptions(target, selection, query) {
+  const directory = directoryPeople();
+  const needle = query.trim().toLocaleLowerCase();
+  const people = directory.filter(person => person.name.toLocaleLowerCase().includes(needle));
+  target.innerHTML = people.length ? people.map(person =>
+    `<label class="assignee-chip"><input type="checkbox" value="${person.id}" aria-label="${escape(person.name)}" ${selection.has(person.id) ? 'checked' : ''}>
+      <span class="assignee-chip-mark" aria-hidden="true"></span><span class="assignee-chip-name">${chipName(person.name)}</span></label>`).join('')
+    : `<p>${t(needle ? 'no_matching_people' : 'no_people')}</p>`;
 }
+
+function trackPicker(event, selection) {
+  if (!event.target.matches('input[type=checkbox]')) return;
+  const id = Number(event.target.value);
+  if (event.target.checked) selection.add(id);
+  else selection.delete(id);
+}
+
+function renderRegistrationOptions() {
+  pickerOptions(registrationOptions, registrationSelection, registrationSearch.value);
+  updateRegistrationCount();
+}
+
+function updateRegistrationCount() {
+  registrationOptions.hidden = registrationSearch.disabled = registrationShared.checked;
+  byId('registration-user-count').textContent = t('selected_people_count', {count:registrationShared.checked ? 0 : registrationSelection.size});
+}
+registrationSearch.addEventListener('input',renderRegistrationOptions);
+registrationShared.addEventListener('change', updateRegistrationCount);
+registrationOptions.addEventListener('change',event => {
+  trackPicker(event,registrationSelection);
+  updateRegistrationCount();
+});
 
 function updateAssigneeCount() {
-  assigneeCount.textContent = t('selected_people_count',{count:selectedAssignees().size});
+  assigneeOptions.hidden = assigneeSearch.disabled = assigneeClear.hidden = assigneeShared.checked;
+  assigneeCount.textContent = t('selected_people_count', {count:assigneeShared.checked ? 0 : assigneeSelection.size});
 }
 
-function renderAssigneeOptions(selected) {
-  const people = directoryPeople();
-  assigneeOptions.innerHTML = people.length ? people.map(person =>
-    `<label class="assignee-chip"><input type="checkbox" value="${person.id}" aria-label="${escape(person.name)}" ${selected.has(person.id) ? 'checked' : ''}>
-      <span class="assignee-chip-mark" aria-hidden="true"></span><span class="assignee-chip-name">${chipName(person.name)}</span></label>`).join('') : `<p>${t('no_people')}</p>`;
-  updateAssigneeMode();
-}
-
-function updateAssigneeMode() {
-  const typed = !byId('assignee-mode-field').hidden;
-  assigneeOptions.hidden = typed && !['person','legacy'].includes(assigneeMode.value);
-  assigneeClear.hidden = assigneeOptions.hidden;
+function renderAssigneeOptions() {
+  const ids = new Set(directoryPeople().map(person => person.id));
+  assigneeSelection = new Set([...assigneeSelection].filter(id => ids.has(id)));
+  pickerOptions(assigneeOptions, assigneeSelection, assigneeSearch.value);
   updateAssigneeCount();
 }
-
-assigneeMode.addEventListener('change', () => {
-  if (assigneeMode.value === 'person') {
-    for (const input of [...assigneeOptions.querySelectorAll('input:checked')].slice(1)) input.checked = false;
-  }
-  updateAssigneeMode();
-});
 
 function openAssigneeDialog(host) {
   assigneeForm.dataset.machine = host.id;
   byId('assignee-machine').textContent = host.name;
   assigneeError.hidden = true;
-  byId('assignee-mode-field').hidden = !host.assignment_mode;
-  assigneeMode.querySelector('[value=legacy]').hidden = host.assignment_mode !== 'legacy';
-  assigneeMode.value = host.assignment_mode ?? 'person';
-  renderAssigneeOptions(new Set(host.assigned_users?.map(person => person.id)));
+  assigneeSearch.value = '';
+  assigneeShared.checked = host.assignment_mode === 'shared';
+  assigneeSelection = new Set(host.assigned_users?.map(person => person.id));
+  renderAssigneeOptions();
   assigneeDialog.showModal();
+  (assigneeOptions.querySelector('input:checked') ?? assigneeOptions.querySelector('input') ?? assigneeShared).focus();
 }
 
 assigneeClear.addEventListener('click', () => {
-  for (const input of assigneeOptions.querySelectorAll('input:checked')) input.checked = false;
-  updateAssigneeCount();
+  assigneeSelection.clear();
+  renderAssigneeOptions();
 });
+assigneeSearch.addEventListener('input',renderAssigneeOptions);
+assigneeShared.addEventListener('change',updateAssigneeCount);
 assigneeOptions.addEventListener('change', event => {
-  if (!byId('assignee-mode-field').hidden && assigneeMode.value === 'person' && event.target.checked) {
-    for (const input of assigneeOptions.querySelectorAll('input:checked')) if (input !== event.target) input.checked = false;
-  }
+  trackPicker(event,assigneeSelection);
   updateAssigneeCount();
 });
 assigneeCancel.addEventListener('click', () => assigneeDialog.close());
@@ -1907,21 +1950,16 @@ assigneeForm.addEventListener('submit', async event => {
   event.preventDefault();
   if (assigneeSave.disabled) return;
   const id = assigneeForm.dataset.machine;
-  const typed = !byId('assignee-mode-field').hidden;
-  const mode = typed ? assigneeMode.value : 'legacy';
-  const personIds = ['unset','shared'].includes(mode) ? [] : [...selectedAssignees()];
-  if (mode === 'person' && personIds.length !== 1) {
-    showPeopleError(assigneeError,new Error(t('invalid_assignees')));
-    return;
-  }
   assigneeSave.disabled = assigneeCancel.disabled = assigneeOptions.disabled = assigneeClear.disabled = assigneeManage.disabled = true;
+  assigneeSearch.disabled = assigneeShared.disabled = true;
   setButtonLabel(assigneeSave, 'saving');
   assigneeError.hidden = true;
   try {
-    const body = mode === 'legacy' ? {person_ids:personIds} : {person_ids:personIds,mode};
-    const saved = await peopleRequest(resourcePath(configurationTarget())+'/assignees', 'PUT', body, 'invalid_assignees');
+    const body = assigneeShared.checked ? {person_ids:[],mode:'shared'} : {person_ids:[...assigneeSelection]};
+    const saved = await peopleRequest(resourcePath(configurationTarget())+'/assignees', 'PUT', body,
+      'invalid_assignees', AbortSignal.timeout(10000));
     snapshotRevision++;
-    const records = getHost()?.storage_kind ? state.snapshot.storage : state.snapshot.machines;
+    const records = configurationHost()?.storage_kind ? state.snapshot.storage : state.snapshot.machines;
     const host = machineForId(id,records);
     const values = {assigned_users:saved.assigned_users,assignment_mode:saved.assignment_mode};
     const source = sourceForId(host,id);
@@ -1929,9 +1967,11 @@ assigneeForm.addEventListener('submit', async event => {
     if (host?.id === id) Object.assign(host,values);
     assigneeDialog.close();
   } catch (error) {
-    showPeopleError(assigneeError, error);
+    showPeopleError(assigneeError,error.name === 'TimeoutError' ? new Error(t('assignment_timeout')) : error);
   } finally {
     assigneeSave.disabled = assigneeCancel.disabled = assigneeOptions.disabled = assigneeClear.disabled = assigneeManage.disabled = false;
+    assigneeShared.disabled = false;
+    updateAssigneeCount();
     setButtonLabel(assigneeSave, 'save');
   }
 });
@@ -2033,7 +2073,7 @@ peopleDialog.addEventListener('cancel', event => {
   if (peopleClose.disabled) event.preventDefault();
 });
 peopleDialog.addEventListener('close', () => {
-  if (assigneeDialog.open) renderAssigneeOptions(selectedAssignees());
+  if (assigneeDialog.open) renderAssigneeOptions();
   renderPage();
   paint();
 });
@@ -2046,7 +2086,7 @@ const removeError = byId('remove-error');
 
 function openRemoveDialog(host) {
   removeForm.dataset.machine = host.id;
-  const grouped = getHost()?.sources?.length > 1;
+  const grouped = configurationHost()?.sources?.length > 1;
   setButtonLabel(byId('remove-title').querySelector('span'), grouped ? 'remove_source_title' : 'remove_node_m193');
   setButtonLabel(byId('remove-description').querySelector('span'), grouped ? 'remove_source_description' :
     'stops_monitoring_and_deletes_this_node_s_configuration_and_all_mo');
@@ -2054,6 +2094,7 @@ function openRemoveDialog(host) {
   byId('remove-address').textContent = host.address === host.name ? '' : host.address;
   removeError.hidden = true;
   removeDialog.showModal();
+  removeCancel.focus();
 }
 
 removeCancel.addEventListener('click', () => removeDialog.close());
@@ -2074,6 +2115,12 @@ removeForm.addEventListener('submit', async event => {
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(typeof result.detail === 'string' ? t('could_not_remove_please_retry_later')+' '+i18n.diagnostic(result.detail) : t('could_not_remove_please_retry_later'));
     snapshotRevision++;
+    if (state.page === 'manage') {
+      removeDialog.close();
+      machineDialog.close();
+      await refreshWorkspace();
+      return;
+    }
     if (getHost()?.sources) {
       const other = getHost().sources.find(source => source.id !== id)?.id;
       removeDialog.close();
@@ -2114,7 +2161,10 @@ document.addEventListener('click',event => {
   else if (button.dataset.event) openAlerts(Number(button.dataset.event));
   else if (button.hasAttribute('data-overview')) openHost(null);
   else if (button.hasAttribute('data-add-machine')) openMachineDialog(null);
-  else if (button.hasAttribute('data-configure-machine')) openMachineDialog(sourceForId(getHost(),getHost()?.id) ?? getHost());
+  else if (button.dataset.manageMachine) {
+    const host = machineForId(button.dataset.manageMachine);
+    if (host) openMachineDialog(sourceForId(host,host.id) ?? host);
+  } else if (button.hasAttribute('data-configure-machine')) openMachineDialog(sourceForId(getHost(),getHost()?.id) ?? getHost());
   else if (button.hasAttribute('data-configure-source')) openMachineDialog(sourceForId(getHost(),button.dataset.configureSource));
   else if (button.hasAttribute('data-edit-assignees') && !machineSave.disabled) openAssigneeDialog(configurationTarget());
   else if (button.hasAttribute('data-people-directory')) openPeopleDialog();

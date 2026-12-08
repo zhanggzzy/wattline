@@ -1,0 +1,6 @@
+{
+  "data_dir": "/var/lib/wattline/data",
+  "port": 8090,
+  "server": {"host": "wattline.example.ts.net"},
+  "machines": []
+}

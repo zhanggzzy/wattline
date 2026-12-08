@@ -2,7 +2,7 @@
 
 const groupMetrics = ['cpu','memory_used','memory','gpu','power','storage'];
 const overviewTabs = ['room','cluster','machine'];
-const managementTabs = ['room','cluster','people'];
+const managementTabs = ['room','cluster','machine','people'];
 const groupLabel = kind => t({room:'rooms',cluster:'clusters',machine:'machines',people:'people_directory'}[kind]);
 const groupedOverview = () => Boolean(state.snapshot?.groups);
 const groupList = kind => state.snapshot?.groups?.[kind === 'room' ? 'rooms' : 'clusters'] ?? [];
@@ -288,10 +288,15 @@ function groupDetailPage(group,kind) {
 
 function managementPage() {
   const kind = state.manageTab;
-  const groups = kind === 'people' ? [] : groupList(kind);
+  const groups = ['room','cluster'].includes(kind) ? groupList(kind) : [];
   return `<section class="page-title">${heading(t('group_management'))}</section>${tabs(managementTabs,kind,'manage')}
     <section class="panel resource-panel" id="manage-tab-panel" role="tabpanel" aria-labelledby="manage-tab-${kind}">
-    ${kind === 'people' ? `<div class="panel-head"><h2>${t('people_directory')}</h2>
+    ${kind === 'machine' ? `<div class="panel-head"><h2>${t('machines')}</h2>
+      <button type="button" class="control primary-control" data-add-machine>${t('add_resource')}</button></div>
+      <ul class="manage-machine-list">${nodes().map(node => `<li>
+        <button type="button" class="control" data-host="${escape(node.id)}">${escape(node.name)}</button>
+        <button type="button" class="control" data-manage-machine="${escape(node.id)}">${t('configure')}</button></li>`).join('')}</ul>`
+      : kind === 'people' ? `<div class="panel-head"><h2>${t('people_directory')}</h2>
       <button type="button" class="control" data-people-directory>${t('configure')}</button></div>
       ${basicTable([t('person_name')],directoryPeople().map(person => [escape(person.name)]))}`
       : `<div class="panel-head"><h2>${groupLabel(kind)}</h2>

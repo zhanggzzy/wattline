@@ -1,3 +1,5 @@
+from legacy_fixture import drop_post_v13_fixture_tables
+
 import time
 
 from fastapi.testclient import TestClient
@@ -34,6 +36,7 @@ def test_resource_types_and_legacy_assignees_survive_upgrade(tmp_path):
         for table in ('machine_observations','global_configuration','cluster_resources','resource_rooms','resource_order','clusters','rooms',
                       'storage_ticks','storage_resources','alerts','shared_users'):
             db.execute(f'DROP TABLE {table}')
+        drop_post_v13_fixture_tables(db)
         db.execute('PRAGMA user_version=8')
     history.close()
     with client_for(config) as client:
@@ -46,11 +49,11 @@ def test_resource_types_and_legacy_assignees_survive_upgrade(tmp_path):
         assert len(client.get('/api/snapshot').json()['machines'][0]['assigned_users']) == 2
         shared = client.put('/api/machines/cpu/assignees', json={'mode':'shared','person_ids':[]})
         assert shared.json()['assignment_mode'] == 'shared'
-        assert client.put('/api/machines/cpu/assignees', json={'mode':'person','person_ids':[first,second]}).status_code == 422
     with client_for(config) as client:
         assert client.get('/api/snapshot').json()['machines'][0]['assignment_mode'] == 'shared'
         restored = client.put('/api/machines/cpu/assignees', json={'person_ids':[first,second]})
         assert restored.json()['assignment_mode'] == 'legacy'
+        assert client.put('/api/machines/cpu/assignees', json={'mode':'person','person_ids':[first,second]}).json()['assignment_mode'] == 'legacy'
 
 
 def test_storage_pending_and_synthetic_capacity(tmp_path):

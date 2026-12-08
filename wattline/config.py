@@ -1,6 +1,11 @@
 from pathlib import Path
+import os
+import stat
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .access import ServerAccess
+from .feishu_config import FeishuSettings
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
@@ -85,13 +90,20 @@ class MachineRegistration(MachineSettings):
     ssh_user: str | None = Field(default=None, pattern=SSH_USER)
     target_os: TargetOS = 'linux'
     person_id: PersonId | None = None
+    person_ids: tuple[PersonId, ...] = ()
     shared: bool = False
 
     @model_validator(mode='after')
     def assignment_mode(self):
-        if self.shared and self.person_id is not None:
+        if (self.person_id is not None and 'person_ids' in self.model_fields_set
+                or self.shared and (self.person_id is not None or self.person_ids)
+                or len(set(self.person_ids)) != len(self.person_ids)):
             raise ValueError('invalid_assignees')
         return self
+
+    @property
+    def assignment_ids(self):
+        return (self.person_id,) if self.person_id is not None else self.person_ids
 
     @field_validator('host')
     @classmethod
@@ -127,7 +139,7 @@ class MachineAssignees(BaseModel):
 
     @model_validator(mode='after')
     def valid_mode(self):
-        if self.mode is not None and len(self.person_ids) != (1 if self.mode == 'person' else 0):
+        if self.mode is not None and bool(self.person_ids) != (self.mode == 'person'):
             raise ValueError('invalid_assignees')
         return self
 
@@ -224,7 +236,7 @@ class Machine(BaseModel):
 
 
 class Config(BaseModel):
-    model_config = ConfigDict(extra='forbid', frozen=True)
+    model_config = ConfigDict(extra='forbid', frozen=True, hide_input_in_errors=True)
 
     data_dir: Path
     machines: tuple[Machine, ...] = Field(default=(), max_length=128)
@@ -238,6 +250,10 @@ class Config(BaseModel):
     concurrency: int = Field(default=4, ge=1, le=32)
     viewer_username: str = Field(default='monitor', pattern=r'^[a-zA-Z0-9_.-]{1,80}$')
     viewer_password_file: Path | None = None
+    server: ServerAccess | None = None
+    ssh_login_feeds: dict[MachineId, Path] = Field(default_factory=dict, max_length=128)
+    ssh_login_window_seconds: int = Field(default=900, ge=60, le=3600)
+    feishu: FeishuSettings = Field(default_factory=FeishuSettings)
 
     @field_validator('archive_timezone')
     @classmethod
@@ -254,6 +270,8 @@ class Config(BaseModel):
 
     @model_validator(mode='after')
     def validate_monitor(self):
+        if self.server is not None and self.viewer_password_file is not None:
+            raise ValueError('Local Basic authentication cannot be combined with private Tailnet server mode')
         if len({m.id for m in self.machines}) != len(self.machines):
             raise ValueError('机器 ID 不能重复')
         if len({m.history_key for m in self.machines}) != len(self.machines):
@@ -268,9 +286,18 @@ class Config(BaseModel):
 
     @classmethod
     def read(cls, path):
-        path = Path(path).resolve()
-        value = cls.model_validate_json(path.read_text())
+        requested = Path(path)
+        path = requested.resolve()
+        with path.open('rb') as stream:
+            value = cls.model_validate_json(stream.read())
+            if value.feishu.webhook or value.feishu.bot:
+                info = os.fstat(stream.fileno())
+                if (requested.is_symlink() or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
+                        or info.st_uid not in (0, os.geteuid())):
+                    raise ValueError('Feishu publication requires an owner-only regular startup JSON file')
         paths = {'data_dir':path.parent/value.data_dir}
         if value.viewer_password_file:
             paths['viewer_password_file'] = path.parent/value.viewer_password_file
+        paths['ssh_login_feeds'] = {machine: path.parent/feed for machine,feed in value.ssh_login_feeds.items()}
+        paths['feishu'] = value.feishu.resolve(path.parent)
         return value.model_copy(update=paths)

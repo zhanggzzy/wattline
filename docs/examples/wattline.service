@@ -1,0 +1,22 @@
+[Unit]
+Description=Wattline team workbench
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wattline
+Group=wattline
+StateDirectory=wattline
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/wattline
+ExecStart=/opt/wattline/.venv/bin/wattline --config /etc/wattline/config.json
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

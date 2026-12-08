@@ -26,6 +26,7 @@ from .groups import ClusterSettings, ResourceLocation, ResourceOrder, RoomSettin
 from .history import GPU_METRICS, HOST_METRICS, OVERVIEW_METRICS, WARM_HOURS
 from .resources import StorageSettings
 from .service import Monitor, offload
+from .schedule import MAX_EPOCH
 from .ssh_evidence import read_events
 
 
@@ -361,6 +362,22 @@ def create_app(config, *, monitor=None):
             raise HTTPException(404, 'group_missing') from error
         except (OSError, sqlite3.Error) as error:
             raise HTTPException(503, 'historical_metrics_unavailable') from error
+
+    @app.get('/api/schedule/machines')
+    async def usage_schedule(
+        period: Literal['week','day'] = 'week', start: int | None = Query(None,alias='from',ge=0,le=MAX_EPOCH),
+        end: int | None = Query(None,alias='to',ge=0,le=MAX_EPOCH), first: date | None = None, last: date | None = None,
+        week: int = Query(0,ge=-520,le=520), room: MachineId | None = None, cluster: MachineId | None = None,
+        person_id: int | None = Query(None,gt=0,le=2**53-1), only_anomaly: bool = False, include_storage: bool = False,
+        q: str = Query('',max_length=120),
+    ):
+        try:
+            return await service.usage_schedule(period,start,end,first,last,week,room,cluster,person_id,
+                                                only_anomaly,include_storage,q.strip())
+        except (ValueError, OverflowError) as error:
+            raise HTTPException(422,'schedule_invalid_range') from error
+        except (OSError, sqlite3.Error) as error:
+            raise HTTPException(503,'schedule_unavailable') from error
 
     @app.get('/api/history')
     async def history(machine: str | None = Query(None, max_length=64),

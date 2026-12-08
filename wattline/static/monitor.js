@@ -296,6 +296,8 @@ function navigation(hosts, host) {
       <span class="overview-icon" aria-hidden="true"></span><strong>${t('overview')}</strong></button>
     ${typedResources() ? `<button type="button" class="rail-nav" data-alert-center aria-label="${t('alerts_center')}" ${state.page === 'alerts' ? 'aria-current="page"' : ''}>
       <span aria-hidden="true">!</span><strong>${t('alerts_center')}</strong></button>` : ''}
+    ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-schedule aria-label="${t('usage_schedule')}" title="${t('usage_schedule')}"
+      ${state.page === 'schedule' ? 'aria-current="page"' : ''}><span aria-hidden="true">▦</span><strong>${t('usage_schedule')}</strong></button>` : ''}
     ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-manage aria-label="${t('group_management')}"
       ${state.page === 'manage' ? 'aria-current="page"' : ''}><span aria-hidden="true">≡</span><strong>${t('group_management')}</strong></button>` : ''}`;
   railMachines(hosts, host);
@@ -368,7 +370,7 @@ function renderPage(force = false) {
   document.body.classList.toggle('trends-focused', state.focused);
   const group = detailGroup();
   content.innerHTML = state.focused ? focusPage(host, device) : state.page === 'alerts' ? alertCenter()
-    : state.page === 'manage' ? managementPage() : state.page === 'group' && group ? groupDetailPage(group,state.group.kind)
+    : state.page === 'schedule' ? schedulePage() : state.page === 'manage' ? managementPage() : state.page === 'group' && group ? groupDetailPage(group,state.group.kind)
     : state.archive && host ? archivePage(host)
     : host?.storage_kind ? storagePage(host) : host ? hostPage(host, device) : groupedOverview() ? workspaceOverview() : overviewPage(hosts);
   const sources = content.querySelector('.machine-sources');
@@ -381,6 +383,7 @@ function renderPage(force = false) {
     }
   }
   if (state.page === 'alerts') paintAlerts();
+  if (state.page === 'schedule') mountSchedule();
   bindChart();
   // Snapshot refreshes may replace controls; keep keyboard users on the same action.
   if (focused && !focused.isConnected) {

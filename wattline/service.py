@@ -18,6 +18,7 @@ from .groups import compute_key, group_history_data, storage_key, summarize_reso
 from .history import DAY_MS, GPU_FIELDS, History, HistoryInUse, MAX_POINTS, WARM_HOURS, WARM_MS, downsample
 from .machine_views import SCOPED_METRICS, SourceObservation, machine_resource_metrics, preferred_observation
 from .resources import StorageAdapter, StorageObservation
+from .schedule import read_schedule, window
 from .transport import PollingSSH
 
 
@@ -106,7 +107,7 @@ class Monitor:
         self.sleep = sleep
         self.monotonic = monotonic or time.monotonic
         self.collector = collector if collector is not None else Collector(config)
-        self.history = History(config.data_dir)
+        self.history = History(config.data_dir, clock=clock)
         self.history_ok = False
         self.archive_ok = True
         self.slots = asyncio.Semaphore(config.concurrency)
@@ -456,7 +457,7 @@ class Monitor:
             self.validate_people(people)
 
             async def save():
-                await self.write(self.history.save_assignees, key, people, shared)
+                await self.write(self.history.save_assignees, key, people, shared, storage)
                 self.set_users(key, people, shared)
                 return self.storage_view(id, self.clock()) if storage else self.machine_view(target, self.clock())
 
@@ -1363,6 +1364,39 @@ class Monitor:
             self.machine_order = machines
 
         await wait_for_work(asyncio.create_task(save()))
+
+    async def usage_schedule(self, period, start, end, first, last, week, room, cluster, person,
+                             only_anomaly, include_storage, query):
+        now = self.clock()
+        boundaries = window(self.archive_zone,now,period,start,end,first,last,week)
+        async with self.settings_lock:
+            if not self.registry_loaded:
+                raise OSError('registry_unavailable')
+            selected = {}
+            for sources in self.machine_roster().values():
+                node = self.projected_machine_view(sources,now)
+                selected[('compute',sources[0].history_key)] = (node,tuple(source.id for source in sources))
+            if include_storage:
+                for id in self.storage:
+                    selected[('storage',id)] = (self.storage_view(id,now),(id,))
+            selected = {key: (node,ids) for key,(node,ids) in selected.items()
+                        if (room is None or room == node['room_id'])
+                        and (cluster is None or cluster in node['cluster_ids'])
+                        and query.casefold() in node['name'].casefold()}
+            enabled, tracks = await offload(read_schedule,self.history,
+                [(kind,id,ids) for (kind,id),(_,ids) in selected.items()],boundaries[0],boundaries[-1],now)
+        rows = []
+        for key,(node,_) in selected.items():
+            track = tracks[key]
+            if person is not None and not any(item['person_id'] == person for item in track['spans']):
+                continue
+            if only_anomaly and not track['anomalies']:
+                continue
+            rows.append({**{name:node.get(name) for name in ('id','name','room_id','cluster_ids','status','observed_at')},
+                         'kind':key[0], **track})
+        return {'from':boundaries[0], 'to':boundaries[-1], 'boundaries':boundaries,
+                'as_of':now, 'archive_timezone':self.config.archive_timezone,
+                'tracking_enabled_at':enabled, 'machines':rows}
 
     def snapshot(self):
         now = self.clock()

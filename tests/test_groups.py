@@ -258,8 +258,8 @@ def test_layered_configuration_keeps_legacy_values_and_group_writes_atomic(tmp_p
         assert client.put('/api/configuration', json={field:192},
                           headers={'Sec-Fetch-Site':'cross-site'}).status_code == 403
         with history.connect() as db:
-            db.execute("""CREATE TRIGGER reject_cluster_membership BEFORE INSERT ON cluster_resources
-                          WHEN NEW.cluster='across' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
+            db.execute("""CREATE TRIGGER reject_cluster_membership BEFORE DELETE ON cluster_resources
+                          WHEN OLD.cluster='across' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
         before = snapshot(client)['groups']
         assert client.put(primary,json={'name':'Should roll back','members':['second'],field:600}).status_code == 503
         assert snapshot(client)['groups'] == before

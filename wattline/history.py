@@ -6,13 +6,17 @@ import json
 import math
 import sqlite3
 
-from .groups import GROUP_BUCKET_MS, compute_key, storage_key, unlink_resource, write_room_link
+from .assignment_history import (
+    apply_resource_assignees, apply_resource_clusters, apply_resource_room, cluster_state, now_ms, record_change,
+    refresh_person_history,
+)
+from .groups import GROUP_BUCKET_MS, compute_key, storage_key, unlink_resource
 from .history_cold import export_cold, prune_cold, sync_directory
 from .history_schema import pack_batch, prepare_schema
 from .machine_views import SCOPED_METRICS, SourceObservation, known, memory_reading
 from .resources import (
     ACTIVE, RETENTION_MS, StorageSettings, alert_view, close_alerts, storage_tick,
-    update_alerts, write_resource_users,
+    update_alerts,
 )
 
 DAY_MS = 24 * 60 * 60 * 1000
@@ -35,7 +39,8 @@ class HistoryInUse(RuntimeError):
 
 
 class History:
-    def __init__(self, directory):
+    def __init__(self, directory, clock=now_ms):
+        self.clock = clock
         self.directory = directory
         self.path = directory/'metrics.sqlite3'
         self.cold_directory = directory/'cold'
@@ -67,7 +72,7 @@ class History:
             self.lock = handle
         with self.connect() as db:
             db.execute('PRAGMA journal_mode=WAL')
-            prepare_schema(db)
+            prepare_schema(db,self.clock)
             return dict(db.execute('SELECT machine,alias FROM machine_aliases'))
 
     def set_alias(self, machine, alias):
@@ -101,15 +106,20 @@ class History:
             if person is None:
                 return db.execute('INSERT INTO people(name) VALUES (?)', (name,)).lastrowid
             db.execute('UPDATE people SET name=? WHERE id=?', (name, person))
+            refresh_person_history(db, person, self.clock(), name=name)
             return person
 
     def delete_person(self, person):
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            refresh_person_history(db, person, self.clock())
             db.execute('DELETE FROM people WHERE id=?', (person,))
 
-    def save_assignees(self, identity, people, shared=False):
+    def save_assignees(self, identity, people, shared=False, storage=False):
         with self.connect() as db:
-            write_resource_users(db, identity, people, shared)
+            db.execute('BEGIN IMMEDIATE')
+            key = storage_key(identity) if storage else compute_key(identity)
+            apply_resource_assignees(db,key,people,shared,self.clock())
 
     def load_resources(self):
         with self.connect(read=True) as db:
@@ -120,20 +130,30 @@ class History:
 
     def save_storage(self, id, settings, assignment, closure=None, location=None):
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            at, key = self.clock(), storage_key(id)
+            previous = db.execute('SELECT 1 FROM storage_resources WHERE id=?',(id,)).fetchone()
             db.execute("""INSERT INTO storage_resources VALUES (?,?)
                           ON CONFLICT(id) DO UPDATE SET settings=excluded.settings""",
                        (id, settings.model_dump_json(exclude={'person_id', 'person_ids', 'shared', 'room_id'})))
+            if previous is None:
+                record_change(db,key,at,'lifecycle',None,'registered')
             if assignment is not None:
-                write_resource_users(db, id, *assignment)
+                apply_resource_assignees(db,key,*assignment,at)
             if closure:
                 close_alerts(db, id, *closure)
             if location is not None:
-                write_room_link(db, storage_key(id), location)
+                apply_resource_room(db,key,location.room_id,at)
 
     def remove_storage(self, id, at):
         with self.connect() as db:
-            write_resource_users(db, id, (), False)
-            unlink_resource(db, storage_key(id))
+            db.execute('BEGIN IMMEDIATE')
+            key = storage_key(id)
+            apply_resource_assignees(db,key,(),False,at,reason='removed')
+            apply_resource_room(db,key,None,at)
+            apply_resource_clusters(db,key,(),at)
+            record_change(db,key,at,'lifecycle','registered',None)
+            unlink_resource(db,key)
             db.execute('DELETE FROM storage_resources WHERE id=?', (id,))
             close_alerts(db, id, at, 'removed')
 
@@ -214,11 +234,12 @@ class History:
     def save_machine(self, identity, registration, settings, alias, new_pins, order=None,
                      assignment=None, closure=None, location=None):
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            at, key = self.clock(), compute_key(identity)
             values = json.loads(settings)
             omitted = {'idle_memory_tolerance_mib', 'configuration_cluster_id'} - values.keys()
             if omitted:
                 # Preserve omitted settings, including an explicitly stored null.
-                db.execute('BEGIN IMMEDIATE')
                 row = db.execute('SELECT settings FROM machine_settings WHERE machine=?', (identity,)).fetchone()
                 previous = json.loads(row[0]) if row else {}
                 values.update({field:previous[field] for field in omitted if field in previous})
@@ -231,12 +252,14 @@ class History:
             db.executemany('INSERT INTO machine_ssh_pins VALUES (?,?)', new_pins.items())
             if order is not None:
                 self.write_order(db, order)
+            if registration is not None:
+                record_change(db,key,at,'lifecycle',None,'registered')
             if assignment is not None:
-                write_resource_users(db, identity, *assignment)
+                apply_resource_assignees(db,key,*assignment,at)
             if closure:
                 close_alerts(db, *closure)
             if location is not None:
-                write_room_link(db, compute_key(identity), location)
+                apply_resource_room(db,key,location.room_id,at)
 
     def load_groups(self):
         with self.connect(read=True) as db:
@@ -271,8 +294,15 @@ class History:
                                                         ELSE clusters.idle_memory_tolerance_mib END""",
                        (id,cluster.name,cluster.person_id,cluster.shared,cluster.idle_memory_tolerance_mib,
                         'idle_memory_tolerance_mib' in cluster.model_fields_set))
-            db.execute('DELETE FROM cluster_resources WHERE cluster=?', (id,))
-            db.executemany('INSERT INTO cluster_resources VALUES (?,?)', ((id,key) for key in keys))
+            targets = set(keys)
+            existing = {key for (key,) in db.execute('SELECT resource FROM cluster_resources WHERE cluster=?',(id,))}
+            for key in sorted(existing ^ targets):
+                selected = set(cluster_state(db,key))
+                if key in targets:
+                    selected.add(id)
+                else:
+                    selected.discard(id)
+                apply_resource_clusters(db,key,selected,self.clock())
 
     def global_configuration(self):
         with self.connect(read=True) as db:
@@ -293,11 +323,20 @@ class History:
     def delete_group(self, kind, id):
         table = 'rooms' if kind == 'room' else 'clusters'
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            at = self.clock()
+            if kind == 'room':
+                for key, in db.execute('SELECT resource FROM resource_rooms WHERE room=?',(id,)).fetchall():
+                    apply_resource_room(db,key,None,at)
+            else:
+                for key, in db.execute('SELECT resource FROM cluster_resources WHERE cluster=?',(id,)).fetchall():
+                    apply_resource_clusters(db,key,set(cluster_state(db,key))-{id},at)
             db.execute(f'DELETE FROM {table} WHERE id=?', (id,))
 
     def save_resource_location(self, key, assignment):
         with self.connect() as db:
-            write_room_link(db, key, assignment)
+            db.execute('BEGIN IMMEDIATE')
+            apply_resource_room(db,key,assignment.room_id,self.clock())
 
     def save_resource_order(self, order, machines):
         with self.connect() as db:
@@ -314,8 +353,13 @@ class History:
     def begin_machine_removal(self, identity, from_config, resource=None, at=None):
         with self.connect() as db:
             db.execute('PRAGMA secure_delete=ON')
-            db.execute('DELETE FROM shared_users WHERE resource=?', (identity,))
-            unlink_resource(db, compute_key(identity))
+            db.execute('BEGIN IMMEDIATE')
+            key, at = compute_key(identity), self.clock() if at is None else at
+            apply_resource_assignees(db,key,(),False,at,reason='removed')
+            apply_resource_room(db,key,None,at)
+            apply_resource_clusters(db,key,(),at)
+            record_change(db,key,at,'lifecycle','registered',None)
+            unlink_resource(db,key)
             if resource is not None:
                 close_alerts(db, resource, at, 'removed')
             db.execute('INSERT INTO pending_machine_removals VALUES (?)', (identity,))

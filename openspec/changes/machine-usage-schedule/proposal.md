@@ -23,5 +23,5 @@ Operators do not want a heavy per-machine wattage or utilization statistics pane
 ## Impact
 
 - Hard dependency: requires M1 (`v14`). Mandatory prerequisite for M3 (`freeform-allocation-canvas`).
-- Adds three SQLite tables (`v14 -> v15` / `v16 -> v17`); zero changes to existing `.jsonl.gz` cold archive format; zero synchronous gzip decompression on `#schedule`.
+- Adds three SQLite tables (`v14 -> v15`); zero changes to existing `.jsonl.gz` cold archive format; zero synchronous gzip decompression on `#schedule`.
 - Rollback to M1 (or `v13`) requires stopping the service (and rolling back M3 if deployed) and restoring the pre-upgrade SQLite backup, verified offline via isolated synthetic fixtures.

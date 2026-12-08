@@ -1,13 +1,14 @@
 import json
 import sqlite3
 
+from .assignment_history import migrate_history, now_ms
 from .config import normalize_person_name
 from .feishu_store import FEISHU_SCHEMA
 from .groups import GROUP_SCHEMA
 from .resources import RESOURCE_SCHEMA
 
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 GPU_DESCRIPTOR_FIELDS = ('index','name','bus_id','memory_total_mib')
 GPU_SAMPLE_FIELDS = ('utilization_percent','memory_used_mib','temperature_c','power_w',
                      'power_kind','power_limit_w','state','process_visibility')
@@ -81,15 +82,22 @@ def verify_schema_invariants(db, version):
     if version >= 14:
         tables.update(('feishu_channel','feishu_delivery','feishu_seen'))
         indexes.update(('feishu_delivery_due','feishu_seen_expiry'))
+    if version >= 15:
+        tables.update(('assignment_history_meta','resource_assignment_spans','resource_change_log'))
+        indexes.update(('assignment_open_person','assignment_open_shared','assignment_resource_window','resource_change_revision'))
     required = {('table', name) for name in tables} | {('index', name) for name in indexes}
     missing = required - objects
     if missing:
         raise IncompatibleSchema('Incomplete Wattline schema: ' + ', '.join(name for _,name in sorted(missing)))
+    if version >= 15 and not db.execute(
+        'SELECT 1 FROM assignment_history_meta WHERE id=1 AND tracking_enabled_at>=0'
+    ).fetchone():
+        raise IncompatibleSchema('Incomplete Wattline schema: assignment history baseline missing')
     if 'ssh_poll_reuse' not in {column[1] for column in db.execute('PRAGMA table_info(global_configuration)')}:
         raise IncompatibleSchema('Incomplete Wattline schema: global_configuration.ssh_poll_reuse')
 
 
-def prepare_schema(db):
+def prepare_schema(db, clock=now_ms):
     db.execute('BEGIN IMMEDIATE')
     version = db.execute('PRAGMA user_version').fetchone()[0]
     verify_schema_invariants(db, version)
@@ -141,6 +149,8 @@ def prepare_schema(db):
     if version < 14:
         for statement in FEISHU_SCHEMA:
             db.execute(statement)
+    if version < 15:
+        migrate_history(db, clock())
     verify_schema_invariants(db, SCHEMA_VERSION)
     db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 

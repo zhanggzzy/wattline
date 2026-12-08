@@ -12,4 +12,4 @@
 ## 3. Verification and Independent Review
 
 - [x] 3.1 Verify migration idempotency, schema-invariant guard, multi-person parallel lanes, pre-tracking empty windows, person rename/delete snapshot retention, anomaly-vs-assignee independence, and formal line-chart preservation via pytest and Playwright.
-- [ ] 3.2 Complete independent review before syncing specs or archiving.
+- [x] 3.2 Complete independent review before syncing specs or archiving. (AN-349, reviewed candidate `42e8f467`)

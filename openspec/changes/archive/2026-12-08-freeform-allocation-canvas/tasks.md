@@ -16,4 +16,4 @@
 ## 3. Verification and Independent Review
 
 - [x] 3.1 Verify drag semantics, committed task-note drag/edit decoupling from assignees and schedule spans, overlap disambiguation, layout-only lock, invalid drops, unrelated `200` vs same-resource/ABA `409`, multi-source sync, form/canvas/schedule parity, keyboard-only business + nudge + pool selection tests, offline M3 rollback, and 390px/320px narrow screens via pytest and Playwright.
-- [ ] 3.2 Complete independent review before syncing specs or archiving.
+- [x] 3.2 Complete independent review before syncing specs or archiving. (AN-349, reviewed candidate `42e8f467`)

@@ -24,4 +24,4 @@
 ## 5. Verification and Independent Review
 
 - [x] 5.1 Run `pytest -q`, `node --check wattline/static/monitor.js`, `node --check wattline/static/groups.js`, `node tools/test_i18n.cjs`, offline migration/rollback checks, synthetic Playwright browser checks (`B1–B5`, `N1–N3`, `K1–K2`, `F1–F5`, including `#machine-dialog` create/edit isolation and `#group-dialog` delete preview/confirmation), `openspec validate --strict`, and `git diff --check`.
-- [ ] 5.2 Complete independent cross-model review before syncing specs or archiving.
+- [x] 5.2 Complete independent cross-model review before syncing specs or archiving. (AN-349, reviewed candidate `42e8f467`)

@@ -191,7 +191,7 @@ function positionAllocation() {
 }
 
 function allocationPage() {
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ALLOCATE</p>${heading(t('allocation_canvas'))}</div></section>
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('allocation_canvas')}</p>${heading(t('allocation_canvas'))}</div></section>
   <section id="allocation-page" class="allocation-page ${allocation.dock ? '' : 'allocation-dock-closed'}">
     <div id="allocation-spatial" class="allocation-spatial">
       <div class="allocation-stage-head"><strong>${t('allocation_map')}</strong>

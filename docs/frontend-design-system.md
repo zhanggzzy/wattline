@@ -59,6 +59,7 @@
 - `h1`–`h4`、`th` 已在 `base` 层启用 `text-wrap: balance`，`p` 启用 `text-wrap: pretty`。
 - 所有数字指标、IP/主机地址、SSH 指纹、时间码必须添加 `.mono` 或 `.value` 以启用等宽数字（`font-variant-numeric: tabular-nums`）。
 - 含文字的按钮、输入框、标签和卡片优先使用 `min-block-size`，禁止用固定 `height` 裁切放大或换行后的文字。
+- 使用 `rem` 列下限的多列布局（如使用安排 `.schedule-row`）必须使用基于 `rem`/`em` 的可缩放断点（如 `@container schedule (max-width: 35rem)`），禁止仅靠固定 `px` 视口断点切换，也不得在外层面板用 `overflow: hidden` 静默裁切放大后的内容；所有新视图均须验证 200% 根字号（`32px`）下内容完整可见。
 
 ## 4. 原生控件、表单与交互状态
 
@@ -78,7 +79,7 @@
 
 - **统一单色 SVG 图标**：侧栏 `#rail-links` 与设备条目一律使用内联 `<svg aria-hidden="true" viewBox="0 0 24 24">` 单色线性图标（`fill="none"`、`stroke="currentColor"`、`stroke-width="1.8"`），包裹在 `.nav-icon` 或 `.machine-icon` 中。禁止使用 CSS 方块、ASCII 符号（如 `!`）、Emoji 或杂项 Unicode 字符充当导航图标。
 - **顶层页头（`.page-title`）**：所有一级视图与详情页顶部统一使用 `.page-title`：
-  - 左侧包裹块内含 `.eyebrow`（简洁模块眉标）+ `<h1>`（页面标题）+ 可选 `<p>`（辅助说明）；
+  - 左侧包裹块内含 `.eyebrow`（简洁模块眉标，必须使用 `locales.js` 的双语键如 `WATTLINE / ${t(...)}`，禁止在中文界面硬编码英文）+ `<h1>`（页面标题）+ 可选 `<p>`（辅助说明）；
   - 右侧放页面级主操作或视图切换控件。
 - **统一面板与通栏表头（`.panel` + `.panel-head`）**：
   - 数据卡片和分区容器统一使用 `.panel`（白底、`1px solid var(--line)`、`--radius-xl`）。
@@ -104,14 +105,14 @@
   - 弹窗宽度常规为 `440px`（多组复合输入如 `#machine-dialog` 使用 `540px`），内嵌表单控件统一 `min-block-size: 44px`，相关字段用 `<fieldset>` 或浅色分组区块归类，底部操作栏使用 `.dialog-actions`（带顶部分隔线）。
   - 弹窗打开期间保持原生 Escape 关闭、安全取消默认与调用按钮焦点返回；弹窗自身在 320px 视口下不得横向溢出。
 - **点击目标尺寸**：
-  - 常规桌面控件 `40px` 高，紧凑次级按钮（如标签移除）至少 `24×24 CSS px`（WCAG 2.5.8）。
-  - `@media (pointer: coarse)` 与移动端主操作/分段按钮至少 `44×44 CSS px`（WCAG 2.5.5）。
+  - 常规桌面控件 `40px` 高，紧凑次级按钮（如标签移除）在细指针桌面下至少 `24×24 CSS px`（WCAG 2.5.8）。
+  - `@media (pointer: coarse)` 与窄屏移动端（含分配画布 `<= 959px`）的所有可见按钮、分段项与标签移除按钮均须至少 `44×44 CSS px`（WCAG 2.5.5）；桌面紧凑变体（如 `.allocation-dock .allocation-actions .control`、`.alloc-pool-items .control`、`.alloc-tag .alloc-detach`）的选择器权重不得高于窄屏和粗指针规则。
 
 ## 7. 无障碍偏好与已验证契约（不可破坏）
 
 新增样式或组件时，必须同步检查以下三类系统偏好（集中在 `@layer utilities`）：
 
-1. **`@media (forced-colors: active)`**：为新卡片、状态徽章、激活态控件、分区框线和图形连线显式补充 `CanvasText` / `Highlight` 边框或描边，不能只依赖浅色背景区分层级。
+1. **`@media (forced-colors: active)`**：为新卡片、状态徽章、激活态控件（`.control[aria-pressed="true"]`、`.seg button[aria-pressed="true"]`）、当前选中列表行（`.alert-row-selected` 与 `[aria-current="true"]`）、分区框线和图形连线显式补充 `CanvasText` / `Highlight` 边框或轮廓，确保**焦点移出后**选中态依然清晰可辨，不能只依赖浅色背景或阴影区分层级。
 2. **`@media (prefers-contrast: more)`**：依赖高对比 `:root` 边框、次要文字和滚动条令牌，并去除装饰性阴影。
 3. **`@media (prefers-reduced-motion: reduce)`**：不要通过 JS 绕过全局禁用过渡/动画的规则。
 
@@ -129,9 +130,9 @@
 
 1. **CSS 层级**：新样式已归入 `@layer tokens / base / layout / components / views / utilities` 对应层，无无层补丁块，无跨层覆写陷阱。
 2. **令牌与色彩**：无硬编码杂色、无旧版绿色残留；中性/空闲状态保持蓝灰，状态均有文字说明。
-3. **字号与缩放**：无固定 `px` 锁死根字号；新字号用 `rem` 令牌，文字容器用 `min-block-size`；`index.html` 保留 `<meta name="text-scale" content="scale">`。
-4. **表单与交互态**：所有 `input` / `select` / `textarea` 风格统一；悬停规则均带 `:not(:disabled, [aria-disabled="true"])`；开关态用 `aria-pressed` 或 `.seg`，选中行用 `aria-current="true"`。
-5. **结构与图标**：导航图标用 `24×24` 单色内联 `<svg aria-hidden="true">`；页头用 `.page-title` + `.eyebrow`；面板用 `.panel` + 通栏 `.panel-head`，无双重内边距。
+3. **字号与缩放**：无固定 `px` 锁死根字号；新字号用 `rem` 令牌，文字容器用 `min-block-size`；`rem` 多列布局用 `rem`/`em` 容器断点并在 200% 根字号下验证无内容裁切；`index.html` 保留 `<meta name="text-scale" content="scale">`。
+4. **表单与交互态**：所有 `input` / `select` / `textarea` 风格统一；悬停规则均带 `:not(:disabled, [aria-disabled="true"])`；开关态用 `aria-pressed` 或 `.seg`，选中行用 `aria-current="true"`；窄屏与粗指针下按钮及剥离控件均满足 `44×44px`。
+5. **结构与图标**：导航图标用 `24×24` 单色内联 `<svg aria-hidden="true">`；页头用 `.page-title` + 双语化 `.eyebrow`；面板用 `.panel` + 通栏 `.panel-head`，无双重内边距。
 6. **表格与窄屏**：窄屏无未隐藏 `<caption>` 竖排；内联筛选容器可换行；`320px..1440px` 中英文均为 0 横向溢出，无遮挡正文的移动端吸底栏。
 7. **原生弹窗**：使用 `<dialog class="machine-dialog">` + `showModal()`，带 `aria-labelledby`、`44px` 表单控件与 `.dialog-actions` 底栏。
 8. **无障碍偏好**：在 `forced-colors: active`、`prefers-contrast: more`、`prefers-reduced-motion: reduce` 与 `pointer: coarse` 下边界和命中区均可读可用。

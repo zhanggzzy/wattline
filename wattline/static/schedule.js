@@ -17,7 +17,7 @@ function schedulePage() {
   const q = scheduleState.query;
   const clusterOptions = `<option value="">${t('all')}</option>` +
     groupList('cluster').map(row => `<option value="${escape(row.id)}" ${row.id === q.cluster ? 'selected' : ''}>${escape(row.name)}</option>`).join('');
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / SCHEDULE</p>${heading(t('usage_schedule'))}</div></section>
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('usage_schedule')}</p>${heading(t('usage_schedule'))}</div></section>
     <section class="panel schedule-panel" id="schedule-panel">
       <form id="schedule-form" class="schedule-controls">
         <label>${t('schedule_period')} <select id="schedule-period" name="period">

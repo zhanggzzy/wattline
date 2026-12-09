@@ -19,8 +19,8 @@ Wattline's stylesheet SHALL organize styles in explicit CSS cascade layers (`@la
 The document SHALL opt into operating-system text scaling via `<meta name="text-scale" content="scale">`, SHALL avoid locking `:root` or `html` to a fixed pixel `font-size`, and SHALL express text sizes in `rem` tokens with fluid display headings keeping the maximum size at or below 2.5 times the minimum.
 
 #### Scenario: Text scales cleanly without clipping
-- **WHEN** the page loads with a changed root font scale or narrow 320 CSS px viewport
-- **THEN** headings wrap cleanly without overflow, body descriptions and interactive text controls size from content via `min-block-size` rather than fixed clipping heights, and document horizontal scroll width does not exceed the viewport width.
+- **WHEN** the page loads with a changed root font scale (including 200% / 32px root size at an 850 CSS px viewport with expanded sidebar) or narrow 320 CSS px viewport
+- **THEN** headings wrap cleanly without overflow, body descriptions and interactive text controls size from content via `min-block-size` rather than fixed clipping heights, `rem`-based multi-column views (such as Usage Schedule) switch to stacked semantic cards via scalable `@container` breakpoints rather than clipping content behind `overflow: hidden`, and document horizontal scroll width does not exceed the viewport width.
 
 ### Requirement: Uniform native controls, brand accent, and interactive states
 
@@ -36,7 +36,7 @@ Global sidebar navigation entries SHALL use uniform monochrome inline `<svg aria
 
 #### Scenario: Cross-view visual continuity across desktop and mobile
 - **WHEN** an operator navigates among Overview, Alert Center, Usage Schedule, Allocation Canvas, Resource Management, and Machine Detail on 1440 CSS px desktop and 390 CSS px mobile viewports
-- **THEN** all five sidebar navigation entries align cleanly in expanded, collapsed, and mobile layouts, panel headings share the same scale and full-width divider geometry, and Resource Management machines use structured rows rather than jagged button pairs.
+- **THEN** all five sidebar navigation entries align cleanly in expanded, collapsed, and mobile layouts, localized `.eyebrow` headers use bilingual locale keys rather than hardcoded English in Chinese UI, panel headings share the same scale and full-width divider geometry, and Resource Management machines use structured rows rather than jagged button pairs.
 
 ### Requirement: Accessible, non-overlapping refactored views and dialogs
 
@@ -46,9 +46,9 @@ Refactored views and native `<dialog>` overlays SHALL maintain readable spacing,
 - **WHEN** an operator views Usage Schedule or Allocation Canvas at 390 CSS px or 320 CSS px
 - **THEN** the Usage Schedule semantic table caption remains screen-reader accessible without rendering as a vertical single-character column, and the Allocation Canvas draft bar does not obscure room cards while mobile controls retain at least 44×44 CSS px targets.
 
-#### Scenario: Allocation Canvas tags and native dialog accessibility
-- **WHEN** an operator inspects machine cards on the desktop Allocation Canvas or opens machine/allocation dialogs
-- **THEN** detachable cluster, assignee, and task tags remain compact (not stretched to 40px by global button rules) while keeping accessible detach targets, Managed SSH and assignee pickers inside `#machine-dialog` are visually grouped with uniform 44px field heights, and dynamically created allocation dialogs reference their heading via `aria-labelledby`.
+#### Scenario: Allocation Canvas tags, touch targets, forced-colors states, and native dialog accessibility
+- **WHEN** an operator inspects machine cards on the desktop Allocation Canvas, switches to narrow mobile or coarse-pointer touch input, enables `forced-colors: active` and blurs focus on Alert Center or Allocation Canvas, or opens machine/allocation dialogs
+- **THEN** detachable cluster, assignee, and task tags remain compact on fine-pointer desktop (not stretched to 40px by global button rules) while keeping `>= 24×24 CSS px` detach targets, narrow mobile (`<= 959px`) and `pointer: coarse` controls (including dock toolbar actions and tag detach buttons) expand to `>= 44×44 CSS px`, active Alert Center rows (`.alert-row-selected` / `[aria-current="true"]`) and pressed segmented pool tabs (`.seg button[aria-pressed="true"]`) retain visible `Highlight` borders/outlines in `forced-colors: active` after focus leaves, Managed SSH and assignee pickers inside `#machine-dialog` are visually grouped with uniform 44px field heights, and dynamically created allocation dialogs reference their heading via `aria-labelledby`.
 
 ### Requirement: Documented design-system constraints in repository entry points
 

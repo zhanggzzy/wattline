@@ -257,7 +257,7 @@ function groupOverviewPanel() {
 
 function workspaceOverview() {
   const disabled = configUnavailable() ? 'disabled' : '';
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / OVERVIEW</p>${heading(t('resource_overview'))}</div><div class="title-actions">
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('overview')}</p>${heading(t('resource_overview'))}</div><div class="title-actions">
     ${globalConfigurationButton()}
     <button type="button" class="control" data-workspace-manage ${disabled}>${t('group_management')}</button>
     <button type="button" class="control primary-control" data-add-machine ${disabled}>${t('add_resource')}</button></div></section>
@@ -273,7 +273,7 @@ function groupDetailPage(group,kind) {
     item.id ? groupButton('room',item.id,roomName(item.id)) : escape(t('no_room')),i18n.number(item.count),
   ]);
   const cards = [[t('online_registered'),'online',''],[t('cpu'),'cpu','machine'],[t('memory'),'memory','machine'],[t('storage_resource'),'storage','']];
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${room ? 'ROOM' : 'CLUSTER'}</p>${heading(group.name)}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${room ? t('configuration_source_room') : t('configuration_source_cluster')}</p>${heading(group.name)}
     <p>${groupLabel(kind)} · ${t(room ? 'room_owner' : 'resource_user_mode')} · ${escape(groupPerson(group,kind) || t('unassigned'))}
       ${group.location ? ' · '+escape(group.location) : ''}</p></div>
     <div class="title-actions"><button type="button" class="control" data-edit-group="${kind}" data-edit-id="${escape(group.id)}" ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button>
@@ -289,7 +289,7 @@ function groupDetailPage(group,kind) {
 function managementPage() {
   const kind = state.manageTab;
   const groups = ['room','cluster'].includes(kind) ? groupList(kind) : [];
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / RESOURCES</p>${heading(t('group_management'))}</div></section>${tabs(managementTabs,kind,'manage')}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('group_management')}</p>${heading(t('group_management'))}</div></section>${tabs(managementTabs,kind,'manage')}
     <section class="panel resource-panel" id="manage-tab-panel" role="tabpanel" aria-labelledby="manage-tab-${kind}">
     ${kind === 'machine' ? `<div class="panel-head"><h2>${t('machines')}</h2>
       <button type="button" class="control primary-control" data-add-machine>${t('add_resource')}</button></div>

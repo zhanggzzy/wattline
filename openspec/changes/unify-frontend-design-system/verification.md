@@ -58,6 +58,27 @@ Re-verified after the documentation update:
 | Full synthetic browser suites | `.venv/bin/python tools/browser_smoke.py`, `resource_browser_smoke.py`, `planning_browser_smoke.py` | `0` | All 3 suites `PASS` (Chromium `159.0.8154.6`, `page_errors: []`) |
 | Git hygiene & `AGENTS.md` check | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean; staged `AGENTS.md` contains only generic repository conventions (no runtime injection block) |
 
+## Independent Review Rework (Task 4.4)
+
+Addressed all four findings raised in Reviewer-Codex's independent review of `e99783e` and `fc68e89`:
+1. **Usage Schedule 200% root text scale (`monitor.css`)**: replaced fixed `730px` viewport breakpoint with a root-relative container query (`container: schedule / inline-size` on `.schedule-panel` + `@container schedule (max-width: 35rem)`), removed `overflow: hidden` from `.schedule-panel` (applying top corner radii directly to `.schedule-controls`), and scaled `.schedule-lane` / `.schedule-anomaly` heights in `rem` (`1.75rem` / `1.125rem`). At `850px` with expanded sidebar, `16px` root keeps a `>= 160px` track inside the panel, and `32px` (200%) root automatically switches to `.schedule-semantic` cards with `0` horizontal overflow; at `1440px` `32px` root, the timeline remains readable (`442px` track, `0` overflow).
+2. **Allocation Canvas narrow & coarse-pointer touch targets (`monitor.css`)**: explicitly included `.allocation-dock .allocation-actions .control`, `.alloc-pool-items .control`, and `.alloc-tag .alloc-detach` in `@media (max-width: 959px)` and `@media (pointer: coarse)` (along with `.allocation-frame .alloc-select`, `.alloc-machine-label`, `.chart-legend button.chart-legend-item`), restoring `>= 44×44 CSS px` targets on `390px`/`320px` and `1440px` `pointer: coarse` while preserving compact desktop tags (`< 36px` height, `>= 24×24px` detach) on fine pointers.
+3. **Forced-colors active markers when focus leaves (`monitor.css`)**: added `Highlight` system-color borders/outlines for `.alert-row-selected td` (`4px` inline-start accent + `2px` top/bottom row frame), `.alert-row-selected [aria-current="true"]` (`1px` border + `2px` outline), `.seg` (`1px solid CanvasText`), and `.seg button[aria-pressed="true"]` (`2px solid Highlight` border + outline). Verified visually and via automated blurred-focus assertions.
+4. **Localized `.eyebrow` headers (`monitor.js`, `groups.js`, `schedule.js`, `allocation.js`, `monitor.css`)**: replaced hardcoded English `.eyebrow` strings across all views with existing bilingual `locales.js` keys (`WATTLINE / ${t(...)}`), matching the pre-existing `resource_trends` pattern, and updated `docs/frontend-design-system.md` & `specs/frontend-design-system/spec.md`.
+
+Full post-rework verification (all exit code `0`):
+
+| Check | Command | Exit Code | Key Output |
+| --- | --- | --- | --- |
+| OpenSpec strict & apply progress | `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 validate unify-frontend-design-system --strict` & `instructions apply --change unify-frontend-design-system --json` | `0` | `Change 'unify-frontend-design-system' is valid`; `9/11` tasks complete (`5.1`, `5.2` unchecked) |
+| Official skills SHA-256 | `openspec/skills-lock.json` verification script | `0` | `6 official skills: SHA-256 PASS` |
+| JS syntax & i18n | `for f in wattline/static/*.js; do node --check "$f"; done` & `node tools/test_i18n.cjs` | `0` | All 7 static JS files PASS; `616 message keys` PASS |
+| Unit & backend tests | `.venv/bin/python -m pytest -q` | `0` | `155 passed, 2 skipped, 1 warning` |
+| Core browser smoke | `.venv/bin/python tools/browser_smoke.py` | `0` | Chromium `159.0.8154.6`, `PASS`, `page_errors: []` |
+| Resource browser smoke | `.venv/bin/python tools/resource_browser_smoke.py` | `0` | `PASS` (including localized Chinese eyebrows and blurred-focus `forced-colors: active` Alert Center selected-vs-unselected row distinction across 2 alerts) |
+| Planning browser smoke | `.venv/bin/python tools/planning_browser_smoke.py` | `0` | `PASS` (including `850px` 100% track & 200% root text-scale auto-card switch, localized eyebrows, blurred-focus `forced-colors: active` `.seg` pool switcher, `390px`/`320px` `>= 44×44px` dock/pool buttons, and `1440px` `pointer: coarse` `>= 44×44px` `.alloc-detach` & dock buttons) |
+| Diff hygiene & `AGENTS.md` | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean |
+
 ## Uncovered Scope & Limitations
 
 - **Self-verification only**: Independent review (`tasks.md` 5.1) and spec sync / archive / `main` integration by Mika (`tasks.md` 5.2) are not yet completed and remain unchecked.

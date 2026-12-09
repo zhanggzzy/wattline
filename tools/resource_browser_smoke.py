@@ -17,7 +17,7 @@ ORIGIN = 'http://localhost'
 OUT = Path(__file__).resolve().parents[1] / 'artifacts'
 
 
-def open_api_page(browser, client):
+def open_api_page(browser, client, has_touch=False):
     def forward(route):
         request = route.request
         if not request.url.startswith(ORIGIN+'/'):
@@ -28,7 +28,7 @@ def open_api_page(browser, client):
         route.fulfill(status=response.status_code, body=response.content,
                       content_type=response.headers.get('content-type'))
 
-    page = browser.new_page(viewport={'width':1440,'height':1000})
+    page = browser.new_page(viewport={'width':1440,'height':1000}, has_touch=has_touch)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('**/*', forward)
@@ -330,14 +330,30 @@ def check_resources(browser):
             expect(page.get_by_text('Synthetic member · data', exact=True)).to_be_visible()
 
             page.locator('#rail-nav [data-overview]').click()
+            expect(page.locator('.page-title .eyebrow')).to_contain_text('机器总览')
             assert page.locator('#rail-links .nav-icon svg').count() == 5
             locale_color = page.locator('#locale-select').evaluate('el => getComputedStyle(el).color')
             assert locale_color != 'rgb(35, 75, 62)', locale_color
-            page.locator('.attention-panel [data-event]').press('Enter')
+            from wattline.resources import update_alerts
+            with monitor.history.connect() as db:
+                update_alerts(db,'east-cpu','cpu','east-cpu',int(time.time()*1000),
+                              {'collection':('warning','synthetic second alert')},{},None)
+            page.locator('.attention-panel [data-event]').first.press('Enter')
+            expect(page.locator('.page-title .eyebrow')).to_contain_text('告警中心')
             expect(page.locator('#alert-detail')).to_contain_text('Synthetic NAS')
             expect(page.locator('#alert-detail')).to_contain_text('Z')
             expect(page.locator('#alert-status')).to_have_css('border-top-left-radius','8px')
+            expect(page.locator('#alert-rows tbody tr')).to_have_count(2)
             expect(page.locator('#alert-rows .alert-row-selected [aria-current="true"]')).to_have_count(1)
+            page.emulate_media(forced_colors='active')
+            page.evaluate('document.activeElement?.blur()')
+            selected_fc = page.locator('#alert-rows .alert-row-selected [aria-current="true"]').evaluate(
+                'el => { const cs = getComputedStyle(el); const td = getComputedStyle(el.closest("tr").querySelector("td")); return {outline: cs.outlineStyle, border: cs.borderTopStyle, rowStartWidth: td.borderLeftWidth, rowStartStyle: td.borderLeftStyle}; }')
+            unselected_fc = page.locator('#alert-rows tbody tr:not(.alert-row-selected) .row-open').first.evaluate(
+                'el => { const cs = getComputedStyle(el); const td = getComputedStyle(el.closest("tr").querySelector("td")); return {outline: cs.outlineStyle, border: cs.borderTopStyle, rowStartWidth: td.borderLeftWidth}; }')
+            assert selected_fc['outline'] == 'solid' and selected_fc['rowStartStyle'] == 'solid' and selected_fc['rowStartWidth'] == '4px', selected_fc
+            assert unselected_fc['outline'] == 'none' and unselected_fc['rowStartWidth'] != '4px', unselected_fc
+            page.emulate_media(forced_colors='none')
             page.locator('#alert-detail [data-host]').click()
             expect(page.locator('#page-heading')).to_contain_text('Synthetic NAS')
             page.set_viewport_size({'width':390,'height':844})
@@ -352,6 +368,7 @@ def check_resources(browser):
 def check_groups(page, client):
     owner = client.post('/api/people',json={'name':'Synthetic owner'}).json()['id']
     page.locator('#rail-nav [data-workspace-manage]').click()
+    expect(page.locator('.page-title .eyebrow')).to_contain_text('资源管理')
     expect(page.locator('#manage-tab-room')).to_have_attribute('aria-selected','true')
 
     def add_room(name, person=''):

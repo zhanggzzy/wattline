@@ -2584,6 +2584,7 @@
     font-size: var(--text-2xs);
     font-weight: 700;
     letter-spacing: 0.14em;
+    text-transform: uppercase;
     color: var(--accent-deep);
     margin: 0 0 8px;
   }
@@ -3274,7 +3275,7 @@
   /* Usage schedule */
   .schedule-panel {
     min-inline-size: 0;
-    overflow: hidden;
+    container: schedule / inline-size;
   }
 
   .schedule-controls {
@@ -3285,6 +3286,7 @@
     padding: 16px 20px;
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--line);
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   }
 
   .schedule-controls label:not(.check-label) {
@@ -3398,14 +3400,14 @@
     background: repeating-linear-gradient(90deg, #fcfdff 0 14%, #e4ebf4 14.15%, #fcfdff 14.28%);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-xs);
-    min-block-size: 28px;
-    height: 28px;
+    min-block-size: 1.75rem;
+    height: 1.75rem;
     margin-block: 4px;
   }
 
   .schedule-anomaly {
-    min-block-size: 18px;
-    height: 18px;
+    min-block-size: 1.125rem;
+    height: 1.125rem;
     background: #fafbfd;
   }
 
@@ -3511,7 +3513,7 @@
     font-variant-numeric: tabular-nums;
   }
 
-  @media (max-width: 730px) {
+  @container schedule (max-width: 35rem) {
     .schedule-grid {
       display: none;
     }
@@ -4142,6 +4144,9 @@
     }
 
     .allocation-page .control,
+    .allocation-dock .allocation-actions .control,
+    .alloc-pool-items .control,
+    .alloc-tag .alloc-detach,
     .allocation-pool-switch button,
     .allocation-dialog .control,
     .allocation-dialog select,
@@ -4203,12 +4208,22 @@
   @media (pointer: coarse) {
     .rail-toggle,
     .gpu-open,
+    .chart-legend button.chart-legend-item,
     .group-trend-toolbar button,
     .group-trend-ruler button,
     .group-trend-legend button,
     .control,
+    .allocation-dock .allocation-actions .control,
+    .alloc-pool-items .control,
+    .allocation-frame .alloc-select,
+    .alloc-machine-label,
     .seg button {
       min-block-size: var(--touch-target);
+    }
+
+    .alloc-tag .alloc-detach {
+      min-block-size: var(--touch-target);
+      min-inline-size: var(--touch-target);
     }
   }
 }
@@ -4298,6 +4313,7 @@
     .meter,
     .metric,
     .panel,
+    .seg,
     .rail-nav[aria-current],
     .assignee-chip,
     .person-chip,
@@ -4328,9 +4344,31 @@
     .group-trend-toolbar button[aria-pressed="true"],
     .group-trend-legend button[aria-pressed="true"],
     .control[aria-pressed="true"],
+    .seg button[aria-pressed="true"],
     .workspace-tabs button[aria-selected="true"] {
-      border-color: Highlight;
-      outline: 1px solid Highlight;
+      border: 2px solid Highlight;
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+
+    .alert-row-selected td {
+      border-top: 2px solid Highlight;
+      border-bottom: 2px solid Highlight;
+    }
+
+    .alert-row-selected td:first-child {
+      border-inline-start: 4px solid Highlight;
+    }
+
+    .alert-row-selected td:last-child {
+      border-inline-end: 2px solid Highlight;
+    }
+
+    .alert-row-selected [aria-current="true"] {
+      border: 1px solid Highlight;
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+      border-radius: var(--radius-xs);
     }
 
     .group-trend-surface:focus-visible {

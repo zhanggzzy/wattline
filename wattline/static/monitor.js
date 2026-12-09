@@ -449,7 +449,7 @@ function overviewCards() {
 
 function overviewPage(hosts) {
   const issues = hosts.filter(host => ['warning','offline','unknown','stale'].includes(host.status));
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / OVERVIEW</p>${heading(t('compute_at_a_glance'))}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('overview')}</p>${heading(t('compute_at_a_glance'))}
       <p>${t('current_machine_and_physical_gpu_status_with_trends_over_the_last')}</p></div>
       <div class="title-actions">${globalConfigurationButton()}
       <button type="button" class="control primary-control" data-add-machine ${configUnavailable() ? 'disabled' : ''}>${t(typedResources() ? 'add_resource' : 'add_machine')}</button></div></section>
@@ -709,7 +709,7 @@ function focusPage(host, device) {
 
 function archivePage(host) {
   const archive = state.archive;
-  const title = `<section class="page-title"><div><p class="eyebrow">WATTLINE / ARCHIVE</p>${heading(t('archive_analysis'))}<p>${escape(host.name)}
+  const title = `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('archive_analysis')}</p>${heading(t('archive_analysis'))}<p>${escape(host.name)}
     ${archive.source ? ' · '+escape(sourceLabel(sourceForId(host,archive.source))) : ''}</p></div>
     <button type="button" id="exit-archive" class="control">${t('back_to_machine')}</button></section>`;
   if (archive.status === 'preparing') {
@@ -873,7 +873,7 @@ function hostPage(host, device) {
   const showCpu = active.includes('cpu') || resources?.cpu_percent != null;
   const showMemory = active.includes('memory') || resources?.memory_percent != null || unlimited;
   const containerSource = container ? sourceLabel(sourceForId(host,host.reading_source_id)) : '';
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / NODE</p>${heading(host.name,statusBadge)}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('machine')}</p>${heading(host.name,statusBadge)}
     <p><span class="mono">${escape(host.address)}</span> ${host.hardware_kind ? ` · ${hardwareLabel(host.hardware_kind)}` : ''} · ${host.mode==='ssh' ? 'SSH' : t('local')}
     ${windowsHost(host) ? ' · Windows' : ''}${container ? t('container_scope_m077') : ''}${device ? ' · '+escape(device.name || 'NVIDIA GPU') : ''}</p>
     ${assigneeSummary(host)}${deviceGroupLinks(host)}</div>
@@ -2548,7 +2548,7 @@ function storagePage(host) {
       .map(value => fmt(Number.isFinite(value) ? value/1024**2 : null,' MiB/s',1)).join(' / '),''],
     [t('storage_adapter'),host.adapter ?? '—',sample?.identity ?? ''],
   ];
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / STORAGE</p>${heading(host.name,status(host.status,machineStates[host.status]))}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('storage_resource')}</p>${heading(host.name,status(host.status,machineStates[host.status]))}
     <p>${hardwareLabel(host.storage_kind)} · ${t('last_valid_sample')} ${escape(time(host.last_success_at))}</p>${assigneeSummary(host)}${deviceGroupLinks(host)}</div>
     ${resourceActions()}</section>
     ${deviceAlerts(host)}
@@ -2607,7 +2607,7 @@ function alertStatusTone(event) {
 }
 
 function alertCenter() {
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ALERTS</p>${heading(t('alerts_center'))}</div></section>
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('alerts_center')}</p>${heading(t('alerts_center'))}</div></section>
     <div class="alert-columns"><section class="panel resource-panel" aria-label="${t('alerts_all')}">
       <div class="panel-head"><h2>${t('alerts_all')}</h2></div>
       <div class="tools tools-flow"><label class="workspace-filter"><span>${t('status')}</span><select id="alert-status">${['all','active','resolved','closed'].map(key =>

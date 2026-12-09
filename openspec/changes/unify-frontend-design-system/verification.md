@@ -121,6 +121,25 @@ Full post-fix verification (all exit code `0`):
 | Planning browser smoke (5 consecutive runs) | `for i in 1 2 3 4 5; do .venv/bin/python tools/planning_browser_smoke.py \|\| exit 1; done` | `0` | `5/5 PASS` (covers both clean Escape no-rebuild and delayed `/api/tasks` Escape flush) |
 | Diff hygiene & `AGENTS.md` | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean |
 
+## Non-Drag Pointerup Click-Selection Fix (Task 4.7)
+
+Fixed the P3 click-selection regression found by Reviewer-Codex on `758fcd2`:
+- **Root cause**: in `finishAllocationGesture()` (`wattline/static/allocation.js`), flushing `paintAllocation(true)` synchronously on `!gesture.moved` (`pointerup`) detached the clicked machine card node before the browser synthesized `click`, causing `selectAllocation()` to be skipped when a delayed `GET /api/tasks` arrived between `pointerdown` and `pointerup`.
+- **Fix (`wattline/static/allocation.js`)**: deferred the `!gesture.moved` `allocation.pendingPaint` flush into a `window.setTimeout(..., 0)` macrotask guarded by `state.page === 'allocate' && allocation.pendingPaint && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')`. If `click` fires on the intact card button, `selectAllocation()` runs first, paints both the selected state (`aria-pressed="true"`) and the updated task list, and clears `allocation.pendingPaint = false`; if no repainting click occurs (e.g., `pointercancel` or release outside a control), the 0ms macrotask still flushes the task update right after the input event turn.
+- **Automated coverage (`tools/planning_browser_smoke.py`)**: added regression holding `GET /api/tasks`, pressing mouse down without movement on `[data-canvas-item="machine:fixture"]`, fulfilling the delayed task response until `allocation.pendingPaint === true`, releasing the mouse button, and verifying BOTH the newly arrived task renders (`count === 1`, visible) AND the clicked card becomes selected (`aria-pressed="true"`) with `allocation.pendingPaint === false`.
+
+Full post-fix verification (all exit code `0`):
+
+| Check | Command | Exit Code | Key Output |
+| --- | --- | --- | --- |
+| OpenSpec strict & apply progress | `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 validate unify-frontend-design-system --strict` & `instructions apply --change unify-frontend-design-system --json` | `0` | `Change 'unify-frontend-design-system' is valid`; `12/14` tasks complete (`5.1`, `5.2` unchecked) |
+| Official skills SHA-256 | `openspec/skills-lock.json` verification script | `0` | `6 official skills: SHA-256 PASS` |
+| JS syntax & i18n | `for f in wattline/static/*.js; do node --check "$f"; done` & `node tools/test_i18n.cjs` | `0` | All 7 static JS files PASS; `616 message keys` PASS |
+| Unit & backend tests | `.venv/bin/python -m pytest -q` | `0` | `155 passed, 2 skipped, 1 warning` |
+| Core & resource browser smoke | `.venv/bin/python tools/browser_smoke.py` & `tools/resource_browser_smoke.py` | `0` | Both `PASS` (Chromium `159.0.8154.6`, `page_errors: []`) |
+| Planning browser smoke (5 consecutive runs) | `for i in 1 2 3 4 5; do .venv/bin/python tools/planning_browser_smoke.py \|\| exit 1; done` | `0` | `5/5 PASS` (includes pointerdown-delayed-tasks-pointerup click regression, delayed dialog Escape flush, and clean Escape no-rebuild) |
+| Diff hygiene & `AGENTS.md` | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean |
+
 ## Uncovered Scope & Limitations
 
 - **Self-verification only**: Independent review (`tasks.md` 5.1) and spec sync / archive / `main` integration by Mika (`tasks.md` 5.2) are not yet completed and remain unchecked.

@@ -290,6 +290,33 @@ def check_canvas(browser):
                 assert not delayed_errors, delayed_errors
             finally:
                 delayed_page.close()
+            # Delayed GET /api/tasks returning between pointerdown and pointerup must not break card click selection.
+            click_page, click_errors = open_api_page(browser, client)
+            try:
+                held_click_tasks = []
+                click_page.route(ORIGIN + '/api/tasks', lambda route: held_click_tasks.append(route))
+                click_page.locator('#rail-links [data-workspace-allocate]').click()
+                click_page.locator('#allocation-pool-tasks').click()
+                click_item = click_page.locator('#allocation-stage [data-canvas-item="machine:fixture"]')
+                expect(click_item).to_have_attribute('aria-pressed', 'false')
+                click_box = click_item.bounding_box()
+                assert click_box is not None
+                click_page.mouse.move(click_box['x'] + click_box['width'] / 2, click_box['y'] + click_box['height'] / 2)
+                click_page.mouse.down()
+                assert len(held_click_tasks) == 1, held_click_tasks
+                task_response = client.get('/api/tasks')
+                held_click_tasks.pop().fulfill(body=task_response.content, status=task_response.status_code, content_type='application/json')
+                click_page.wait_for_function('allocation.tasks.length === 1 && allocation.pendingPaint === true')
+                click_task = click_page.locator(f'.alloc-pool-items [data-canvas-item="task:{note["id"]}"]')
+                assert click_task.count() == 0
+                click_page.mouse.up()
+                expect(click_task).to_have_count(1)
+                expect(click_task).to_be_visible()
+                expect(click_item).to_have_attribute('aria-pressed', 'true')
+                assert click_page.evaluate('allocation.pendingPaint === false')
+                assert not click_errors, click_errors
+            finally:
+                click_page.close()
 
 
 if __name__ == '__main__':

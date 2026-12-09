@@ -753,7 +753,14 @@ function finishAllocationGesture(event,cancel=false) {
   if (!gesture || event && event.pointerId !== gesture.pointer) return;
   allocation.drag = null;
   if (!gesture.moved) {
-    if (allocation.pendingPaint && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+    if (allocation.pendingPaint) {
+      window.setTimeout(() => {
+        if (state.page === 'allocate' && allocation.pendingPaint && !allocation.drag &&
+            !allocation.proposal && !document.querySelector('dialog[open]')) {
+          paintAllocation(true);
+        }
+      }, 0);
+    }
     return;
   }
   allocation.skipClickUntil = performance.now()+140;

@@ -191,7 +191,7 @@ function positionAllocation() {
 }
 
 function allocationPage() {
-  return `<section class="page-title">${heading(t('allocation_canvas'))}</section>
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ALLOCATE</p>${heading(t('allocation_canvas'))}</div></section>
   <section id="allocation-page" class="allocation-page ${allocation.dock ? '' : 'allocation-dock-closed'}">
     <div id="allocation-spatial" class="allocation-spatial">
       <div class="allocation-stage-head"><strong>${t('allocation_map')}</strong>
@@ -203,7 +203,7 @@ function allocationPage() {
     </div>
     <aside id="allocation-dock" class="panel allocation-dock">
       <section class="allocation-tools">
-        <strong>${t('allocation_tools')}</strong>
+        <strong class="allocation-dock-title">${t('allocation_tools')}</strong>
         <div class="allocation-actions">
           ${allocationButton('allocation-lock','allocation_lock','aria-pressed="'+allocation.locked+'"')}
           ${allocationButton('allocation-lines','allocation_lines','aria-pressed="'+allocation.lines+'"')}
@@ -295,7 +295,7 @@ function allocationMobile() {
         const value = allocationValue(row.id);
         const people = value.shared ? t('shared_user') : value.person_ids.map(allocPerson).join(' · ') || t('unassigned');
         return `<article class="allocation-mobile-card" data-machine-target="${escape(row.id)}">
-          ${allocControl('machine',row.id,row.name)} <button type="button" class="control" data-allocation-edit="${escape(row.id)}">${t('allocation_edit')}</button>
+          <div class="allocation-mobile-card-head">${allocControl('machine',row.id,row.name)} <button type="button" class="control" data-allocation-edit="${escape(row.id)}">${t('allocation_edit')}</button></div>
           <p>${escape(people)}</p><small>${escape([...value.cluster_ids.map(allocCluster),
             ...value.task_ids.map(id => allocTask(id)?.title ?? t('allocation_task_missing'))].join(' · '))}</small></article>`;
       }).join('')}</section>` : '';
@@ -332,9 +332,9 @@ function allocationPersonToken(entry) {
 
 function allocationPool() {
   const tasks = allocation.pool === 'tasks';
-  return `<div class="allocation-actions">
-      ${allocationButton('allocation-pool-people','people_directory','aria-pressed="'+!tasks+'"')}
-      ${allocationButton('allocation-pool-tasks','allocation_tasks','aria-pressed="'+tasks+'"')}
+  return `<div class="seg allocation-pool-switch" role="group" aria-label="${t('allocation_tools')}">
+      <button id="allocation-pool-people" type="button" aria-pressed="${!tasks}">${t('people_directory')}</button>
+      <button id="allocation-pool-tasks" type="button" aria-pressed="${tasks}">${t('allocation_tasks')}</button>
     </div>
     ${tasks ? `${allocationButton('allocation-new-task','allocation_add_task')}
       <div class="alloc-pool-items">${allocation.tasks.map(entry => {
@@ -446,8 +446,9 @@ function allocationDialog(id,title,content,actions) {
     dialog.className = 'machine-dialog allocation-dialog';
     document.body.append(dialog);
   }
-  dialog.setAttribute('aria-label',title);
-  dialog.innerHTML = `<form><h2>${escape(title)}</h2>${content}
+  const titleId = id+'-title';
+  dialog.setAttribute('aria-labelledby',titleId);
+  dialog.innerHTML = `<form><h2 id="${escape(titleId)}">${escape(title)}</h2>${content}
     <p class="form-error" role="alert" hidden></p><div class="dialog-actions">${actions}</div></form>`;
   dialog.querySelector('[data-dialog-cancel]').addEventListener('click', () => dialog.close());
   dialog.showModal();

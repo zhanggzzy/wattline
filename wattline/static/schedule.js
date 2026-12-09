@@ -17,7 +17,7 @@ function schedulePage() {
   const q = scheduleState.query;
   const clusterOptions = `<option value="">${t('all')}</option>` +
     groupList('cluster').map(row => `<option value="${escape(row.id)}" ${row.id === q.cluster ? 'selected' : ''}>${escape(row.name)}</option>`).join('');
-  return `<section class="page-title">${heading(t('usage_schedule'))}</section>
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / SCHEDULE</p>${heading(t('usage_schedule'))}</div></section>
     <section class="panel schedule-panel" id="schedule-panel">
       <form id="schedule-form" class="schedule-controls">
         <label>${t('schedule_period')} <select id="schedule-period" name="period">
@@ -42,9 +42,11 @@ function schedulePage() {
         <button id="schedule-apply" class="control primary-control" type="submit">${t('schedule_apply')}</button>
         <button id="schedule-view" class="control" type="button" aria-pressed="${scheduleState.list}">${t('schedule_list')}</button>
       </form>
-      <p id="schedule-state" role="status"></p>
-      <div id="schedule-result"></div>
-      <p class="schedule-disclaimer">${t('schedule_disclaimer')}</p>
+      <div class="schedule-body">
+        <p id="schedule-state" role="status"></p>
+        <div id="schedule-result"></div>
+        <p class="schedule-disclaimer">${t('schedule_disclaimer')}</p>
+      </div>
     </section>`;
 }
 
@@ -148,7 +150,7 @@ function paintSchedule(data) {
     result.innerHTML = `<p class="empty">${t('schedule_no_match')}</p>`;
     return;
   }
-  const list = `<div class="schedule-semantic"><table><caption>${t('usage_schedule')}</caption>
+  const list = `<div class="schedule-semantic"><table><caption class="sr-only">${t('usage_schedule')}</caption>
     <thead><tr><th scope="col">${t('machines')}</th><th scope="col">${t('schedule_observation')}</th><th scope="col">${t('assignees')}</th><th scope="col">${t('schedule_anomaly')}</th></tr></thead>
     <tbody>${data.machines.map(machine => `<tr><th scope="row">${headingLink(machine)}</th>
       <td data-label="${t('schedule_observation')}">${observation(machine)}</td>

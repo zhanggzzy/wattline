@@ -330,9 +330,14 @@ def check_resources(browser):
             expect(page.get_by_text('Synthetic member · data', exact=True)).to_be_visible()
 
             page.locator('#rail-nav [data-overview]').click()
+            assert page.locator('#rail-links .nav-icon svg').count() == 5
+            locale_color = page.locator('#locale-select').evaluate('el => getComputedStyle(el).color')
+            assert locale_color != 'rgb(35, 75, 62)', locale_color
             page.locator('.attention-panel [data-event]').press('Enter')
             expect(page.locator('#alert-detail')).to_contain_text('Synthetic NAS')
             expect(page.locator('#alert-detail')).to_contain_text('Z')
+            expect(page.locator('#alert-status')).to_have_css('border-top-left-radius','8px')
+            expect(page.locator('#alert-rows .alert-row-selected [aria-current="true"]')).to_have_count(1)
             page.locator('#alert-detail [data-host]').click()
             expect(page.locator('#page-heading')).to_contain_text('Synthetic NAS')
             page.set_viewport_size({'width':390,'height':844})
@@ -517,6 +522,8 @@ def check_layered_configuration(browser):
             page.get_by_role('button',name='Configure',exact=True).click()
             expect(machine_dialog.locator('#machine-configuration-summary')).to_contain_text('512 MiB')
             assert machine_dialog.evaluate('dialog => dialog.scrollWidth <= dialog.clientWidth')
+            select_height = machine_dialog.locator('select[name=room_id]').bounding_box()['height']
+            assert select_height >= 44, select_height
             page.locator('[data-remove-machine]').click()
             expect(page.locator('#remove-dialog')).to_be_visible()
             assert not deletes

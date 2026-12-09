@@ -1,0 +1,44 @@
+# Verification — unify-frontend-design-system (AN-369)
+
+- **Issue**: AN-369 (`01a25a00-79d2-7a09-9eab-6c94c2ebc324`)
+- **Date**: 2026-12-09
+- **Role**: Executor self-verification (`Expert-AGY`); independent review and `main` integration remain unchecked in `tasks.md` (`5.1`, `5.2`).
+- **Base SHA**: `5a590ca60bce9d64a6079decf5c9acc58e381c73` (`origin/main`)
+- **Working Branch**: `agent/expert-agy/b0a899387d99`
+- **Official Guidance Reference**: `GoogleChrome/modern-web-guidance` **v1.0.4** (published `2026-12-07T15:00:37Z`, tag commit `583b65a74d801452949eee62242c1e432b804b1e`), inspected via `gh api` without installing its CLI or enabling telemetry.
+
+## Verification Commands & Results
+
+All commands were executed inside the isolated task `.venv` (Python 3.11) using synthetic fixtures and temporary SQLite directories. No live server, real node configuration, SSH connection, collection, or deployment directory was accessed.
+
+| Check | Command | Exit Code | Key Output |
+| --- | --- | --- | --- |
+| JS syntax | `for f in wattline/static/*.js; do node --check "$f"; done` | `0` | All 7 static JS files (`allocation.js`, `group-trends.js`, `groups.js`, `i18n.js`, `locales.js`, `monitor.js`, `schedule.js`) passed syntax validation |
+| Localization | `node tools/test_i18n.cjs` | `0` | `PASS: 616 message keys, placeholder parity, references, interpolation, Intl, persistence, fallback, blocked storage` |
+| Backend & unit tests | `.venv/bin/python -m pytest -q` | `0` | `155 passed, 2 skipped, 1 warning` (Starlette TestClient/httpx deprecation warning) |
+| Core browser smoke | `.venv/bin/python tools/browser_smoke.py` | `0` | Chromium `159.0.8154.6`; `PASS`, `page_errors: []`, 0 horizontal overflow across `320..1440px`, monochrome rail `#c3cee0` on `#101f35`, rail status dots, focus retention, group trends, archive analysis, managed SSH, forced-colors, coarse pointer |
+| Resource browser smoke | `.venv/bin/python tools/resource_browser_smoke.py` | `0` | `PASS` (overview 3-card reflow, 5 inline SVG nav icons, blue-slate locale selector, styled alert filter `<select>`, selected alert row `aria-current="true"`, 44px dialog `<select>`, sidebar cluster/manual order, layered config, SSH poll reuse) |
+| Planning browser smoke | `.venv/bin/python tools/planning_browser_smoke.py` | `0` | `PASS` (`<meta name="text-scale" content="scale">`, styled schedule controls, `.sr-only` narrow schedule caption `<= 2x2px`, compact allocation tags `28px < 36px` with `24x24px` detach buttons, pressed toggle styling, dialog `aria-labelledby`, static mobile draft bar, 0 horizontal overflow at 390/320px) |
+| OpenSpec strict check | `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 validate unify-frontend-design-system --strict` | `0` | `Change 'unify-frontend-design-system' is valid` |
+| Official skills SHA-256 | `openspec/skills-lock.json` verification script | `0` | `6 official skills: SHA-256 PASS` |
+| Diff hygiene | `git diff --check && git diff --cached --check` | `0` | Clean (no trailing whitespace or conflict markers) |
+
+## Visual Inspection (Before vs After)
+
+Captured 12 full-page desktop (`1440×960`) and mobile (`390×844`) views using an isolated synthetic-fixture Playwright harness across:
+1. Overview — Rooms tab (multi-group split trends, filters, summary table)
+2. Overview — Machines tab (segmented filters, device filters, 9-column table)
+3. Machine Detail (`#ssh-evidence`, 4 metric cards, trends, hardware & GPU table)
+4. Alert Center (`#alerts`, filter selects, semantic badges, active-row highlight, detail panel)
+5. Usage Schedule (`#schedule`, desktop grid & 390px narrow semantic cards without vertical caption bug)
+6. Allocation Canvas (`#allocate`, desktop stage with compact tags, integrated card headers, pressed toggles, segmented pool switcher, and 390px mobile flow without floating draft overlap)
+7. Resource Management (`#manage`, flush panel headers, structured Machines rows)
+8. Add Machine Dialog (`#machine-dialog`, widened 540px form, 44px selects, inset Managed SSH card)
+
+Key before/after comparison screenshots are delivered as issue attachments on AN-369.
+
+## Uncovered Scope & Limitations
+
+- **Self-verification only**: Independent review (`tasks.md` 5.1) and spec sync / archive / `main` integration by Mika (`tasks.md` 5.2) are not yet completed and remain unchecked.
+- **Browser & AT coverage**: Verified on headless Playwright Chromium `159.0.8154.6` (including `forced-colors: active` and `pointer: coarse` emulation). Not manually verified on physical Safari, Firefox, iOS Dynamic Type / Android OS font scaling devices, or real VoiceOver/NVDA audio readouts.
+- **Environment boundary**: No real host SSH targets, live collectors, or user deployment instances were touched.

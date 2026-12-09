@@ -236,7 +236,7 @@ function summaryTable(kind,groups) {
 
 function groupFilters(kind) {
   const filter = state.groupFilters[kind];
-  return `<div class="tools">
+  return `<div class="tools tools-flow">
     <input type="search" class="search" id="group-search" aria-label="${t('group_search')}" placeholder="${t('group_search')}" value="${escape(filter.query)}">
     ${selectFilter('group-person',t(kind === 'room' ? 'room_owner' : 'resource_user_mode'),userFilterOptions(filter.person,kind === 'cluster'))}
     ${selectFilter('group-status',t('status'),[['',t('all')],['normal',t('healthy')],['warning',t('needs_attention')],['unavailable',t('unavailable')]]
@@ -250,14 +250,14 @@ function groupOverviewPanel() {
   const groups = kind === 'machine' ? [] : groupRows(kind);
   return tabs(overviewTabs,kind,'overview')+`<section id="overview-tab-panel" role="tabpanel" aria-labelledby="overview-tab-${kind}">
     ${kind === 'machine' ? machinePanel() : `${chartPanel(null,null)}
-      <section class="panel resource-panel group-summary"><h2>${groupLabel(kind)}</h2>${groupFilters(kind)}
+      <section class="panel resource-panel group-summary"><div class="panel-head"><h2>${groupLabel(kind)}</h2></div>${groupFilters(kind)}
       ${groups.length ? summaryTable(kind,groups) : `<p class="empty">${t(groupList(kind).length ? 'group_no_matches' : 'group_empty')}</p>`}</section>`}
   </section>`;
 }
 
 function workspaceOverview() {
   const disabled = configUnavailable() ? 'disabled' : '';
-  return `<section class="page-title"><div>${heading(t('resource_overview'))}</div><div class="title-actions">
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / OVERVIEW</p>${heading(t('resource_overview'))}</div><div class="title-actions">
     ${globalConfigurationButton()}
     <button type="button" class="control" data-workspace-manage ${disabled}>${t('group_management')}</button>
     <button type="button" class="control primary-control" data-add-machine ${disabled}>${t('add_resource')}</button></div></section>
@@ -273,7 +273,7 @@ function groupDetailPage(group,kind) {
     item.id ? groupButton('room',item.id,roomName(item.id)) : escape(t('no_room')),i18n.number(item.count),
   ]);
   const cards = [[t('online_registered'),'online',''],[t('cpu'),'cpu','machine'],[t('memory'),'memory','machine'],[t('storage_resource'),'storage','']];
-  return `<section class="page-title"><div>${heading(group.name)}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${room ? 'ROOM' : 'CLUSTER'}</p>${heading(group.name)}
     <p>${groupLabel(kind)} · ${t(room ? 'room_owner' : 'resource_user_mode')} · ${escape(groupPerson(group,kind) || t('unassigned'))}
       ${group.location ? ' · '+escape(group.location) : ''}</p></div>
     <div class="title-actions"><button type="button" class="control" data-edit-group="${kind}" data-edit-id="${escape(group.id)}" ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button>
@@ -281,7 +281,7 @@ function groupDetailPage(group,kind) {
     <section class="metrics">${cards.map(([label,key,scope]) => `<article class="metric"><p class="metric-name">${label}</p>
       <strong>${summaryCell(group,kind,key,scope)}</strong></article>`).join('')}</section>
     <div class="column details-layout">
-    <section class="panel resource-panel"><h2>${t(room ? 'related_clusters' : 'related_rooms')}</h2>
+    <section class="panel resource-panel"><div class="panel-head"><h2>${t(room ? 'related_clusters' : 'related_rooms')}</h2></div>
       ${basicTable([groupLabel(room ? 'cluster' : 'room'),t('group_members')],links)}</section>
     ${chartPanel(null,null)}${machinePanel(true)}</div>`;
 }
@@ -289,12 +289,13 @@ function groupDetailPage(group,kind) {
 function managementPage() {
   const kind = state.manageTab;
   const groups = ['room','cluster'].includes(kind) ? groupList(kind) : [];
-  return `<section class="page-title">${heading(t('group_management'))}</section>${tabs(managementTabs,kind,'manage')}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / RESOURCES</p>${heading(t('group_management'))}</div></section>${tabs(managementTabs,kind,'manage')}
     <section class="panel resource-panel" id="manage-tab-panel" role="tabpanel" aria-labelledby="manage-tab-${kind}">
     ${kind === 'machine' ? `<div class="panel-head"><h2>${t('machines')}</h2>
       <button type="button" class="control primary-control" data-add-machine>${t('add_resource')}</button></div>
       <ul class="manage-machine-list">${nodes().map(node => `<li>
-        <button type="button" class="control" data-host="${escape(node.id)}">${escape(node.name)}</button>
+        <div class="manage-machine-meta"><button type="button" class="row-open" data-host="${escape(node.id)}">${machineGlyph(node)}<span><strong>${escape(node.name)}</strong><small class="mono">${escape(node.address)}${node.hardware_kind ? ` · ${hardwareLabel(node.hardware_kind)}` : ''}</small></span></button>
+        ${status(node.status, machineStates[node.status])}</div>
         <button type="button" class="control" data-manage-machine="${escape(node.id)}">${t('configure')}</button></li>`).join('')}</ul>`
       : kind === 'people' ? `<div class="panel-head"><h2>${t('people_directory')}</h2>
       <button type="button" class="control" data-people-directory>${t('configure')}</button></div>

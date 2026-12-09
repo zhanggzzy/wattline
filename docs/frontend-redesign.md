@@ -61,3 +61,24 @@ AN-26 独立审查指出的两项问题均已复现并修复：
 新增浏览器断言在修复前分别失败于 731px 的文字边界、390px 的行按钮焦点，修复后全部通过。上述结果是执行者自测，需由 AN-26 独立复审；官方来源沿用本报告固定版本及首轮审查核验结论。
 
 配置格式、API、数据库及归档格式均未改动，无迁移步骤。没有读取或更改用户实例，没有部署、重启、真实采集或 SSH。继续更新同一 PR #2；Mika 在独立复审通过后整合并核验远端 main。用户实例更新由另行发起的 Codex 部署会话处理，本任务不执行。
+
+---
+
+# Wattline 全站设计系统梳理与组件统一（AN-369）
+
+在 v4.1（资源管理、分组趋势对比、使用安排、分配画布、告警中心与托管 SSH 登记）等多轮重构后，本轮对全站前端开展了一次系统性设计梳理与组件统一，并按仓库 OpenSpec 流程记录于 `openspec/changes/unify-frontend-design-system/`。继续保持零框架迁移、零新增运行时依赖与后端 API 完全兼容。
+
+## 官方依据（v1.0.4）
+
+核实于 2026-12-09。采用 Google Chrome 官方仓库 [GoogleChrome/modern-web-guidance v1.0.4](https://github.com/GoogleChrome/modern-web-guidance/releases/tag/v1.0.4)（发布时间 **2026-12-07T15:00:37Z**，tag 指向 **583b65a74d801452949eee62242c1e432b804b1e**）。本轮通过 `gh api` 读取固定 tag 的指导原文，未安装其 CLI 或启用遥测。
+
+| 官方原文（v1.0.4） | 本次全站梳理与实现映射 |
+| --- | --- |
+| [CSS: Modern Architecture](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/css/css.md) | 将 `monitor.css` 重组为 `@layer tokens, base, layout, components, views, utilities`，消除三轮历史追加式覆写；建立蓝灰语义令牌体系并清除旧版绿色残留（语言选择器、图表提示、nvidia-smi 代码块、容器提示、中性状态）；以 `:not(:disabled, [aria-disabled="true"])` 约束悬停态。 |
+| [Respect OS Text Scale](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/accessibility/respect-os-text-scale.md) / [Typography](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/visual-design/typography.md) / [Improve Text Layout](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/visual-design/improve-text-layout-and-legibility.md) | 在 `index.html` 加入 `<meta name="text-scale" content="scale">`，移除 `:root` 固定 `14px` 锁死，全面采用根相对 `rem` 字号令牌与满足 WCAG 1.4.4（上限 ≤ 2.5× 下限）的流式标题；对标题/表头应用 `text-wrap: balance`，对正文段落应用 `text-wrap: pretty`。 |
+| [Forms](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/forms/forms.md) / [Brand-Consistent Forms](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/forms/brand-consistent-forms.md) | 令 `select` 继承页面字体并统一全站 `input`/`select`/`textarea` 边框、圆角、高度与焦点环；将 `accent-color: var(--accent-deep)` 提升至 `body` 统一复选框与进度条；为 `.control[aria-pressed="true"]` 建立统一激活态。 |
+| [Icons](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/ui-atoms/icons.md) | 将侧栏 `#rail-links` 中混用的 CSS 方块、ASCII `!` 与 Unicode 字符替换为统一 `24×24` 单色内联 `<svg aria-hidden="true">`，与 `.machine-icon` 描边规范对齐并在收起态、窄屏与 `forced-colors` 下保持清晰。 |
+| [Card](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/ui-components/card.md) / [Dialog](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/ui-components/dialog.md) / [Responsive Tables](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/ui-atoms/responsive-table.md) | 全站统一页头（`.eyebrow` + `.page-title`）与无双重内边距的通栏 `.panel-head`；修复使用安排 390px 窄屏 `<caption>` 竖排单字缺陷、分配画布 42px 膨胀标签与移动端吸底栏遮挡卡片问题；为动态分配对话框补充 `aria-labelledby`，统一模态框内 `44px` 下拉框高度与托管 SSH 视觉分组。 |
+| [Color](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/visual-design/color.md) / [Adapt Scrollbar to Contrast Preferences](https://github.com/GoogleChrome/modern-web-guidance/blob/v1.0.4/skills/modern-web-guidance/guides/visual-design/adapt-scrollbar-to-contrast-preferences.md) | 补齐使用安排、分配画布、分组趋势与激活态控件的 `forced-colors: active` 与 `prefers-contrast: more` 规则，并为滚动容器配置响应对比度偏好的细滚动条。 |
+
+详细验证命令、退出码、回归范围及已知限制记录在 `openspec/changes/unify-frontend-design-system/verification.md`。

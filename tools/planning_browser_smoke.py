@@ -37,6 +37,10 @@ def check_schedule(browser):
             try:
                 page.locator('[data-workspace-schedule]').click()
                 expect(page.locator('#schedule-state')).to_contain_text('Asia/Shanghai')
+                assert page.locator('meta[name="text-scale"][content="scale"]').count() == 1
+                schedule_select = page.locator('#schedule-period').evaluate(
+                    "el => ({radius: getComputedStyle(el).borderTopLeftRadius, height: el.getBoundingClientRect().height})")
+                assert schedule_select['radius'] == '8px' and schedule_select['height'] >= 44, schedule_select
                 page.locator('#schedule-period').select_option('day')
                 expect(page.locator('.schedule-lane .schedule-block')).to_have_count(2)
                 expect(page.locator('.schedule-anomaly .critical')).to_have_count(1)
@@ -49,6 +53,8 @@ def check_schedule(browser):
                     expect(page.locator('.schedule-semantic table')).to_be_visible()
                     assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
                     assert page.locator('.schedule-device').first.bounding_box()['height'] >= 44
+                    caption_box = page.locator('.schedule-semantic caption').bounding_box()
+                    assert caption_box['width'] <= 2 and caption_box['height'] <= 2, caption_box
                 page.locator('#schedule-period').select_option('custom')
                 page.locator('[name=first]').fill('2026-09-01')
                 page.locator('[name=last]').fill('2026-09-03')
@@ -99,6 +105,15 @@ def check_canvas(browser):
                 expect(page.locator('.allocation-cluster')).to_have_count(2)
                 expect(page.locator('.allocation-room').first).to_have_css('border-top-style','solid')
                 expect(page.locator('.allocation-cluster').first).to_have_css('border-top-style','dashed')
+                page.wait_for_function('allocation.tasks.length === 1')
+                expect(page.locator('#allocation-stage .alloc-tag').first).to_be_visible()
+                tag_box = page.locator('#allocation-stage .alloc-tag').first.bounding_box()
+                detach_box = page.locator('#allocation-stage .alloc-tag .alloc-detach').first.bounding_box()
+                assert tag_box['height'] < 36, tag_box
+                assert detach_box['width'] >= 24 and detach_box['height'] >= 24, detach_box
+                pressed_bg = page.locator('#allocation-lines').evaluate('el => getComputedStyle(el).backgroundColor')
+                unpressed_bg = page.locator('#allocation-lock').evaluate('el => getComputedStyle(el).backgroundColor')
+                assert pressed_bg != unpressed_bg, (pressed_bg, unpressed_bg)
                 item = page.locator('#allocation-stage [data-canvas-item="machine:fixture"]')
                 item.focus()
                 page.keyboard.press('Enter')
@@ -109,6 +124,8 @@ def check_canvas(browser):
                 expect(page.locator('#allocation-save')).to_be_disabled()
                 page.keyboard.press('m')
                 expect(page.locator('#allocation-edit-dialog')).to_be_visible()
+                expect(page.locator('#allocation-edit-dialog')).to_have_attribute('aria-labelledby','allocation-edit-dialog-title')
+                expect(page.locator('#allocation-edit-dialog-title')).to_be_visible()
                 page.keyboard.press('Escape')
                 expect(item).to_be_focused()
                 page.keyboard.press('Escape')
@@ -161,6 +178,7 @@ def check_canvas(browser):
                                for button in page.locator('#rail-links button').all())
                     narrow = page.locator('#allocation-mobile [data-allocation-edit=fixture]')
                     assert narrow.bounding_box()['height'] >= 44
+                    expect(page.locator('#allocation-draft')).to_have_css('position','static')
                 narrow.click()
                 editor = page.locator('#allocation-edit-dialog')
                 editor.locator(f'[name=person_ids][value="{p2}"]').check()

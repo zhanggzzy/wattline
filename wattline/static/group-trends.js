@@ -354,7 +354,7 @@ function groupTrendCanvas(canvas) {
   ctx.setTransform(scale,0,0,scale,0,0);
   ctx.clearRect(0,0,width,height);
   ctx.font = '10.5px system-ui, sans-serif';
-  ctx.fillStyle = groupTrendContrast.matches ? 'CanvasText' : '#334f48';
+  ctx.fillStyle = groupTrendContrast.matches ? 'CanvasText' : '#475b70';
   return {ctx,width,height};
 }
 
@@ -405,7 +405,7 @@ function paintGroupTrendPlot(chart, canvas, entries, point, highlight) {
   for (const share of [1,.5,0]) {
     const value = chart.groupTrend.ceiling*share;
     ctx.fillText(fmt(value,unit === '%' ? unit : '',Number.isInteger(value) ? 0 : 1),left-6,y(value));
-    ctx.strokeStyle = solid || '#e2e9e6';
+    ctx.strokeStyle = solid || '#e6ecf5';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(left,y(value));

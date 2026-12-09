@@ -26,5 +26,5 @@
 
 ## 5. Independent Review and Integration
 
-- [ ] 5.1 Independent review of diff, OpenSpec change, verification record, and visual evidence by an independent reviewer.
-- [ ] 5.2 Sync specs, archive change via official OpenSpec skills, and integrate into `main` by Mika after independent review passes.
+- [x] 5.1 Independent review of diff, OpenSpec change, verification record, and visual evidence by an independent reviewer (Reviewer-Codex passed candidate `6bda827` in AN-369 comment `01a25a63-9494-7020-a21a-8d8da79258c8`; see [review-and-integration.md](review-and-integration.md)).
+- [x] 5.2 Sync specs, archive change via official OpenSpec skills, and integrate into `main` after independent review passes (authorized directly by repository owner in AN-369 comment `01a25a69-d6ca-7266-9824-adbfc49ffaec`; synced to `openspec/specs/frontend-design-system/spec.md`, archived to `2026-12-09-unify-frontend-design-system`, and merged to remote `main` via PR; see [review-and-integration.md](review-and-integration.md)).

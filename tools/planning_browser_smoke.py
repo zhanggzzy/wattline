@@ -153,13 +153,17 @@ def check_canvas(browser):
                 page.keyboard.press('ArrowRight')
                 assert abs(item.bounding_box()['x'] - x - 20) < 1
                 expect(page.locator('#allocation-save')).to_be_disabled()
+                page.evaluate('() => { window.__allocNodeBefore = document.querySelector("#allocation-stage [data-canvas-item=\\"machine:fixture\\"]"); window.__allocDialogClosed = false; }')
                 page.keyboard.press('m')
                 expect(page.locator('#allocation-edit-dialog')).to_be_visible()
                 expect(page.locator('#allocation-edit-dialog')).to_have_attribute('aria-labelledby','allocation-edit-dialog-title')
                 expect(page.locator('#allocation-edit-dialog-title')).to_be_visible()
+                page.evaluate('() => document.getElementById("allocation-edit-dialog").addEventListener("close", () => { window.__allocDialogClosed = true; }, {once:true})')
                 page.keyboard.press('Escape')
+                page.wait_for_function('window.__allocDialogClosed')
                 expect(page.locator('#allocation-edit-dialog')).to_be_hidden()
                 expect(item).to_be_focused()
+                assert page.evaluate('() => { const cur = document.querySelector("#allocation-stage [data-canvas-item=\\"machine:fixture\\"]"); return cur === window.__allocNodeBefore && document.activeElement === cur; }')
                 page.keyboard.press('Escape')
                 expect(item).to_have_attribute('aria-pressed','false')
                 expect(item).to_be_visible()
@@ -260,6 +264,32 @@ def check_canvas(browser):
                 assert not touch_errors, touch_errors
             finally:
                 touch_page.close()
+            # Delayed GET /api/tasks returning while machine editor is open must render on Escape cancel and restore focus.
+            delayed_page, delayed_errors = open_api_page(browser, client)
+            try:
+                held_tasks = []
+                delayed_page.route(ORIGIN + '/api/tasks', lambda route: held_tasks.append(route))
+                delayed_page.locator('#rail-links [data-workspace-allocate]').click()
+                delayed_page.locator('#allocation-pool-tasks').click()
+                delayed_item = delayed_page.locator('#allocation-stage [data-canvas-item="machine:fixture"]')
+                delayed_item.focus()
+                delayed_page.keyboard.press('m')
+                delayed_editor = delayed_page.locator('#allocation-edit-dialog')
+                expect(delayed_editor).to_be_visible()
+                assert len(held_tasks) == 1, held_tasks
+                task_response = client.get('/api/tasks')
+                held_tasks.pop().fulfill(body=task_response.content, status=task_response.status_code, content_type='application/json')
+                delayed_page.wait_for_function('allocation.tasks.length === 1 && allocation.pendingPaint === true')
+                delayed_task = delayed_page.locator(f'.alloc-pool-items [data-canvas-item="task:{note["id"]}"]')
+                assert delayed_task.count() == 0
+                delayed_page.keyboard.press('Escape')
+                expect(delayed_editor).to_be_hidden()
+                expect(delayed_task).to_have_count(1)
+                expect(delayed_task).to_be_visible()
+                expect(delayed_item).to_be_focused()
+                assert not delayed_errors, delayed_errors
+            finally:
+                delayed_page.close()
 
 
 if __name__ == '__main__':

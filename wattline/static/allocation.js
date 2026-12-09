@@ -3,7 +3,7 @@
 const allocation = {
   coords:{}, draft:{}, undo:[], redo:[], tasks:[], selected:null, pool:'people',
   locked:false, lines:true, dock:true, zoom:1, pan:{x:0,y:0}, drag:null,
-  saving:false, message:'', bad:null, proposal:null, request:null,
+  saving:false, message:'', bad:null, proposal:null, request:null, pendingPaint:false,
 };
 const allocationFields = ['room_id','cluster_ids','person_ids','shared','task_ids'];
 const allocRoom = id => groupRecord('room',id)?.name ?? t('no_room');
@@ -307,6 +307,7 @@ function allocationMobile() {
 function paintAllocation(keep=false) {
   const stage = byId('allocation-stage');
   if (!stage) return;
+  allocation.pendingPaint = false;
   const focus = keep ? document.activeElement : null;
   const selector = focus?.dataset.canvasItem ? `[data-canvas-item="${CSS.escape(focus.dataset.canvasItem)}"]` : null;
   const mobile = focus?.closest('.allocation-mobile');
@@ -483,7 +484,7 @@ function openAllocationEditor(id,anchor) {
   sync();
   let submitted = false;
   dialog.addEventListener('close', () => {
-    if (submitted) paintAllocation(true);
+    if (submitted || allocation.pendingPaint) paintAllocation(true);
     if (anchor?.isConnected) anchor.focus();
     else if (anchor?.id && byId(anchor.id)) byId(anchor.id).focus();
     else if (anchor?.dataset.allocationEdit) {
@@ -515,7 +516,10 @@ async function fetchAllocationTasks(quiet=false) {
     if (controller.signal.aborted) return;
     const changed = JSON.stringify(parsed) !== JSON.stringify(allocation.tasks);
     allocation.tasks = parsed;
-    if (changed && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+    if (changed) {
+      if (!allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+      else allocation.pendingPaint = true;
+    }
   } catch {
     if (!quiet && !controller.signal.aborted) allocationMessage('allocation_unavailable');
   }
@@ -564,6 +568,9 @@ function openTaskEditor(task) {
     void run(task ? 'PUT' : 'POST',{title:data.get('title'),note:data.get('note') || null,
       owner_person_id:data.get('owner_person_id') ? Number(data.get('owner_person_id')) : null});
   });
+  dialog.addEventListener('close', () => {
+    if (allocation.pendingPaint && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+  }, {once:true});
   byId('allocation-task-remove')?.addEventListener('click',event => {
     if (!event.currentTarget.hasAttribute('data-confirm')) {
       event.currentTarget.dataset.confirm = 'true';
@@ -610,6 +617,9 @@ function resolveAllocationConflicts(items) {
     dialog.close();
     void saveAllocationDraft();
   });
+  dialog.addEventListener('close', () => {
+    if (allocation.pendingPaint && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+  }, {once:true});
   dialog.querySelector('[data-dialog-cancel]').focus();
 }
 
@@ -742,13 +752,17 @@ function finishAllocationGesture(event,cancel=false) {
   const gesture = allocation.drag;
   if (!gesture || event && event.pointerId !== gesture.pointer) return;
   allocation.drag = null;
-  if (!gesture.moved) return;
+  if (!gesture.moved) {
+    if (allocation.pendingPaint && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+    return;
+  }
   allocation.skipClickUntil = performance.now()+140;
   if (cancel || gesture.blocked) {
     allocation.coords = gesture.original;
     allocation.pan = gesture.pan;
     allocationMessage(cancel ? 'allocation_restore_position' : 'allocation_room_collision');
-    positionAllocation();
+    if (allocation.pendingPaint && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+    else positionAllocation();
     return;
   }
   if (gesture.key?.startsWith('machine:') && !allocation.locked && !event.altKey) {
@@ -762,6 +776,13 @@ function finishAllocationGesture(event,cancel=false) {
 document.addEventListener('pointermove',allocationMove,{passive:false});
 document.addEventListener('pointerup',event => finishAllocationGesture(event));
 document.addEventListener('pointercancel',event => finishAllocationGesture(event,true));
+document.addEventListener('close',event => {
+  if (state.page === 'allocate' && event.target instanceof HTMLDialogElement &&
+      !event.target.classList.contains('allocation-dialog') &&
+      allocation.pendingPaint && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) {
+    paintAllocation(true);
+  }
+},true);
 
 function mountAllocation() {
   const root = byId('allocation-page');

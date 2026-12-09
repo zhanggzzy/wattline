@@ -99,6 +99,28 @@ Full post-rework verification (all exit code `0`):
 | Planning browser smoke (5 consecutive runs) | `for i in 1 2 3 4 5; do .venv/bin/python tools/planning_browser_smoke.py \|\| exit 1; done` | `0` | `5/5 PASS` (verified forced-colors blurred vs Tab `:focus-visible` on `#allocation-pool-people`, strict `>= 44×44px` coarse-pointer `.alloc-detach` at 100%, 90%, and 60% zoom, zero flakes) |
 | Diff hygiene & `AGENTS.md` | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean |
 
+## Deferred Task-Fetch Paint Regression Fix (Task 4.6)
+
+Fixed the regression found by Reviewer-Codex on `a58930f`:
+- **Root cause**: when `GET /api/tasks` returned new tasks while `#allocation-edit-dialog` (or another dialog/gesture) was open, `fetchAllocationTasks()` updated `allocation.tasks` and skipped `paintAllocation(true)`. Because `openAllocationEditor()`'s `close` listener only painted when `submitted === true`, cancelling via `Escape` dropped the pending UI update indefinitely until switching pool tabs.
+- **Fix (`wattline/static/allocation.js`)**: added `allocation.pendingPaint` (cleared inside `paintAllocation()`). When `fetchAllocationTasks()` observes `changed === true` while blocked by a dialog, drag, or proposal, it sets `allocation.pendingPaint = true`. `openAllocationEditor()` now flushes `paintAllocation(true)` when `submitted || allocation.pendingPaint`, while still skipping DOM rebuild and keeping the exact original DOM node focused when cancelled cleanly (`!submitted && !allocation.pendingPaint`). Also added pending-paint flushes on `openTaskEditor()`, `resolveAllocationConflicts()`, `finishAllocationGesture()` early exits, and non-allocation `<dialog>` close events.
+- **Automated coverage (`tools/planning_browser_smoke.py`)**:
+  1. Clean `Escape` cancel on `#allocation-edit-dialog`: verifies exact DOM node identity (`cur === window.__allocNodeBefore`) and focus retention (`document.activeElement === cur`) after the `close` event fires — stage is NOT rebuilt.
+  2. Delayed `GET /api/tasks` returning while `#allocation-edit-dialog` is open: verifies `allocation.pendingPaint === true`, task not prematurely rendered before close (`0`), task immediately visible (`1`) after `Escape` cancel without switching tabs, and focus restored to `#allocation-stage [data-canvas-item="machine:fixture"]`.
+
+Full post-fix verification (all exit code `0`):
+
+| Check | Command | Exit Code | Key Output |
+| --- | --- | --- | --- |
+| Reviewer-Codex delayed-task repro | `PYTHONPATH=tools .venv/bin/python` inline repro matching `an369-recheck-delayed-task.py` | `0` | `REVIEWER REPRO PASS: worktree=(before=0, immediate=1, after_two_polls=1)` |
+| OpenSpec strict & apply progress | `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 validate unify-frontend-design-system --strict` & `instructions apply --change unify-frontend-design-system --json` | `0` | `Change 'unify-frontend-design-system' is valid`; `11/13` tasks complete (`5.1`, `5.2` unchecked) |
+| Official skills SHA-256 | `openspec/skills-lock.json` verification script | `0` | `6 official skills: SHA-256 PASS` |
+| JS syntax & i18n | `for f in wattline/static/*.js; do node --check "$f"; done` & `node tools/test_i18n.cjs` | `0` | All 7 static JS files PASS; `616 message keys` PASS |
+| Unit & backend tests | `.venv/bin/python -m pytest -q` | `0` | `155 passed, 2 skipped, 1 warning` |
+| Core & resource browser smoke | `.venv/bin/python tools/browser_smoke.py` & `tools/resource_browser_smoke.py` | `0` | Both `PASS` (Chromium `159.0.8154.6`, `page_errors: []`) |
+| Planning browser smoke (5 consecutive runs) | `for i in 1 2 3 4 5; do .venv/bin/python tools/planning_browser_smoke.py \|\| exit 1; done` | `0` | `5/5 PASS` (covers both clean Escape no-rebuild and delayed `/api/tasks` Escape flush) |
+| Diff hygiene & `AGENTS.md` | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean |
+
 ## Uncovered Scope & Limitations
 
 - **Self-verification only**: Independent review (`tasks.md` 5.1) and spec sync / archive / `main` integration by Mika (`tasks.md` 5.2) are not yet completed and remain unchecked.

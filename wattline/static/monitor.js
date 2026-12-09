@@ -349,9 +349,10 @@ function renderPage(force = false) {
         state.groupFilters[kind].status ? [group.summary.online,activeGroupAlerts(group)] : null])), device?.uuid, host?.storage_observation,
     state.page === 'alerts' || !typedResources() ? null :
       [state.snapshot.alerts?.total, state.snapshot.alerts?.events?.map(event => [event.id,event.resource,event.name,event.severity])], state.filter, state.syncFailed, state.snapshot?.registry_loaded,
+    state.snapshot?.ssh_grants, state.page === 'manage' ? state.snapshot?.people : null,
     hosts.map(node => {
       const model = machineModel(node);
-      return [node.id, node.name, node.address, node.assigned_users, node.assignment_mode, node.room_id, node.cluster_ids, node.hardware_kind, node.status, node.require_gpu, node.scope,
+      return [node.id, node.name, node.address, node.assigned_users, node.assignment_mode, node.room_id, node.cluster_ids, node.hardware_kind, node.ssh_grant_people_count, node.status, node.require_gpu, node.scope,
         checks(node), reason(node), model.kind, model.names, node.target_os, node.gpu_inventory_complete,
         state.page === 'allocate' ? node.resource_revision : null];
     }),
@@ -472,7 +473,8 @@ function machinePanel(detail = false) {
   const selectedStatus = groupedOverview() ? deviceFilterState().status : state.filter;
   return `<section class="panel machine-panel">
         <div class="panel-head"><h2>${t(detail ? 'group_members' : 'machines')}</h2><small id="row-count"></small>
-          <button type="button" class="control" data-people-directory ${configUnavailable() ? 'disabled' : ''}>${t('people_directory')}</button></div>
+          <button type="button" class="control" data-people-directory ${configUnavailable() ? 'disabled' : ''}>${t('people_directory')}</button>
+          ${state.snapshot.ssh_grants && !groupedOverview() ? `<button type="button" class="control" data-grant-history>${t('grant_history')}</button>` : ''}</div>
         <div class="tools"><div class="seg" role="group" aria-label="${t('filter_by_machine_status')}">
           ${filters.map(([key,label]) => toggle(label, 'data-filter', key, selectedStatus === key)).join('')}
           </div><input class="search" id="host-search" type="search" aria-label="${t('search_machines')}" placeholder="${t('search_name_or_address')}"></div>
@@ -530,7 +532,7 @@ function drawRows(hosts) {
       ${node.scope === 'container' ? `<small>${t('container_scope')}</small>` : ''}</span></button>
       </div></div></td>
     <td class="status-cell" data-label="${t('status')}">${status(node.status, machineStates[node.status])}</td>
-    <td class="assignee-cell" data-label="${t('assignees')}">${assigneeChips(node)}</td>
+    <td class="assignee-cell" data-label="${t('assignees')}">${assigneeChips(node)}${node.ssh_grant_people_count ? `<button type="button" class="control" data-grant-machine="${escape(node.id)}">${t('grant_person_count',{count:node.ssh_grant_people_count})}</button>` : ''}</td>
     ${['gpu','power','cpu','memory'].map(key => `<td class="number-cell" data-label="${{gpu:t('gpu_utilization'),power:t('gpu_power'),cpu:'CPU',memory:t('memory')}[key]}">${field(node.id+'-'+key)}
       ${key === 'power' ? '' : meter(node.id+'-'+key, key === 'memory' ? 'memory' : '')}
       ${key === 'memory' ? `<small class="memory-used">· ${field(node.id+'-memory-used')}<span>${t('used')}</span></small>` : ''}</td>`).join('')}
@@ -879,6 +881,10 @@ function hostPage(host, device) {
     ${assigneeSummary(host)}${deviceGroupLinks(host)}</div>
     <div class="title-actions"><span class="time">${t('last_valid_sample')} ${field('host-time')}</span>
     <button type="button" class="control" data-configure-machine ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button></div></section>
+    ${!device && state.snapshot.ssh_grants ? `<section class="panel">
+      <div class="panel-head"><h2>${t('grant_machine')}</h2><small>${t('grant_person_count',{count:host.ssh_grant_people_count ?? 0})}</small>
+        <button type="button" class="control" data-grant-machine="${escape(host.id)}">${t('grant_manage')}</button></div>
+    </section>` : ''}
     ${typedResources() ? deviceAlerts(host) : ''}
     ${!device ? machineSourceList(host)+sshEvidenceCard(host) : ''}
     ${container ? `<p class="message scope-note"><strong>${t('container_scope')}${containerSource ? ' · '+escape(containerSource) : ''}</strong>
@@ -2036,6 +2042,10 @@ registrationOptions.addEventListener('change',event => {
 
 function updateAssigneeCount() {
   assigneeOptions.hidden = assigneeSearch.disabled = assigneeClear.hidden = assigneeShared.checked;
+  const chosen = (state.snapshot.machines ?? []).find(host => host.id === assigneeForm.dataset.machine);
+  byId('assignee-grant').hidden = !state.snapshot.ssh_grants?.enabled || assigneeShared.checked
+    || chosen?.mode !== 'ssh' || windowsHost(chosen) || !assigneeSelection.size;
+  byId('assignee-grant').disabled = assigneeSave.disabled;
   assigneeCount.textContent = t('selected_people_count', {count:assigneeShared.checked ? 0 : assigneeSelection.size});
 }
 
@@ -2083,7 +2093,7 @@ assigneeForm.addEventListener('submit', async event => {
   if (assigneeSave.disabled) return;
   const id = assigneeForm.dataset.machine;
   assigneeSave.disabled = assigneeCancel.disabled = assigneeOptions.disabled = assigneeClear.disabled = assigneeManage.disabled = true;
-  assigneeSearch.disabled = assigneeShared.disabled = true;
+  assigneeSearch.disabled = assigneeShared.disabled = byId('assignee-grant').disabled = true;
   setButtonLabel(assigneeSave, 'saving');
   assigneeError.hidden = true;
   try {
@@ -2114,7 +2124,8 @@ function renderPeopleList() {
   byId('people-empty').hidden = people.length > 0;
   byId('people-empty').textContent = t(query ? 'no_matching_people' : 'no_people');
   peopleList.innerHTML = people.map(person =>
-    `<li><span>${escape(person.name)}</span><div class="people-actions">
+    `<li><span>${escape(person.name)}${state.snapshot.ssh_grants ? `<br><small>${t('grant_machine_count',{count:person.ssh_grant_machine_count ?? 0})}</small>` : ''}</span><div class="people-actions">
+      ${state.snapshot.ssh_grants ? `<button type="button" class="control" data-grant-person="${person.id}">${t('grant_manage')}</button>` : ''}
       <button type="button" class="control" data-rename-person="${person.id}" aria-label="${escape(t('rename_person_named',{name:person.name}))}">${t('rename_person')}</button>
       <button type="button" class="control danger-control" data-remove-person="${person.id}" aria-label="${escape(t('remove_person_named',{name:person.name}))}">${t('remove_person')}</button>
     </div></li>`).join('');
@@ -2183,7 +2194,9 @@ peopleList.addEventListener('click', event => {
       peopleName.focus();
     }
   } else if (button?.hasAttribute('data-remove-person')) {
-    void changePeople(Number(button.dataset.removePerson), {remove:true});
+    const id = Number(button.dataset.removePerson);
+    if (state.snapshot.ssh_grants) void window.WattlineGrants.removePerson(id);
+    else void changePeople(id, {remove:true});
   }
 });
 peopleName.addEventListener('keydown', event => {

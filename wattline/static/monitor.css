@@ -1539,6 +1539,31 @@
     box-shadow: var(--shadow-lg);
   }
 
+  #grant-dialog, #grant-confirm-dialog {
+    padding: 1rem;
+    overflow-wrap: anywhere;
+  }
+
+  #grant-dialog form {
+    padding: 0;
+    gap: 0.65rem;
+  }
+
+  .grant-records {
+    padding-inline-start: 1.25rem;
+  }
+
+  .grant-records > li {
+    padding-block: 0.65rem;
+    border-block-end: 1px solid var(--line);
+  }
+
+  .grant-wrap {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
   #remove-dialog {
     width: min(460px, calc(100% - 32px));
   }
@@ -4232,6 +4257,10 @@
 }
 
 @layer utilities {
+  @media (forced-colors: active) {
+    .grant-records > li { border-block-end-color: CanvasText; }
+  }
+
   .mono, .value {
     font-variant-numeric: tabular-nums;
   }

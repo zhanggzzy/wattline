@@ -22,6 +22,7 @@ from .resources import StorageAdapter, StorageObservation
 from .managed_ssh import EnrollmentError, ManagedSSH, canonical_host
 from .schedule import read_schedule, window
 from .transport import PollingSSH, TransportError
+from .ssh_grant_service import SSHGrants
 
 
 log = logging.getLogger(__name__)
@@ -159,11 +160,12 @@ class Monitor:
         self.inventory_complete = {}
         self.last_seen = {}
         self.cpu_baseline = {}
+        self.ssh_grants = SSHGrants(self)
 
     @property
     def tasks(self):
         return [*self.samplers.values(), *self.storage_samplers.values(),
-                *(task for task in (self.archive_task,self.removal_task,self.freshness_task) if task)]
+                *(task for task in (self.archive_task,self.removal_task,self.freshness_task,self.ssh_grants.worker) if task)]
 
     async def load_registry(self):
         aliases = await self.write(self.history.prepare)
@@ -216,6 +218,7 @@ class Monitor:
         await self.reconcile_alerts()
         self.pending_removals = pending
         self.schedule_removal_retry()
+        await self.ssh_grants.start()
         self.registry_loaded = self.history_ok = True
         for machine in machines.values():
             self.start_sampler(machine)
@@ -316,6 +319,10 @@ class Monitor:
         for index in (self.latest,self.scopes,self.source_observations,self.inventory,self.inventory_complete,
                       self.last_seen,self.cpu_baseline):
             index.pop(machine.id, None)
+        try:
+            await self.ssh_grants.sync()
+        except (OSError, sqlite3.Error) as error:
+            self.storage_failure(error)
         await self.clean_removed_archives(identity)
         self.schedule_removal_retry()
         return {'id':machine.id,'cleanup_pending':identity in self.pending_removals}
@@ -914,6 +921,10 @@ class Monitor:
             if order is not None:
                 self.machine_order = order
             self.machines[machine.id] = updated
+            try:
+                await self.ssh_grants.sync()
+            except (OSError, sqlite3.Error) as error:
+                self.storage_failure(error)
             if restart:
                 await self.restart_sampler(updated)
             return self.machine_view(updated, self.clock())
@@ -1142,10 +1153,11 @@ class Monitor:
             if data.get('host_id') != machine.expected_host_id or not data.get('boot_id'):
                 raise CollectionError('unknown', '宿主身份或启动身份无法核实')
             self.scopes[machine.id] = 'container' if data.get('scope') == 'container' else 'host'
-            if machine.target_os == 'linux':
+            if machine.target_os == 'linux' and data.get('scope') in ('host', 'container'):
                 observation = SourceObservation.from_sample(data['boot_id'], self.scopes[machine.id],
                                                             data.get('container_id'), started)
-                self.source_observations[machine.id] = snapshot['source_observation'] = observation
+                snapshot['source_observation'] = observation
+                await self.ssh_grants.observe(machine, observation)
             if not has_usable_metrics(data):
                 if machine.target_os == 'windows' and 'gpu_inventory_complete' in data:
                     self.set_inventory(machine, [], complete=False)

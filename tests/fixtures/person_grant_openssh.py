@@ -1,5 +1,6 @@
 """Disposable Linux fixture. Run only in a --network none container as root."""
 import asyncio
+import json
 import os
 from pathlib import Path
 import pwd
@@ -9,8 +10,14 @@ from tempfile import TemporaryDirectory
 import time
 from types import SimpleNamespace
 
+import httpx
+
+from wattline.app import create_app
+from wattline.config import Config, Machine
+from wattline.service import Monitor
 from wattline.ssh_grants import ed25519
 from wattline.ssh_grant_transport import connection_info, grant_ssh
+from wattline.ssh_public_key import person_public_key
 
 ACCOUNT = 'grantfixture'
 PORT = 22281
@@ -20,10 +27,11 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
-def pair(root, name):
+def pair(root, name, kind='ed25519', *options):
     path = root/name
-    run('/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-f',str(path))
-    return path,ed25519(path.with_suffix('.pub').read_text().rstrip('\n'))[0]
+    run('/usr/bin/ssh-keygen','-q','-t',kind,*options,'-N','','-f',str(path))
+    public = path.with_suffix('.pub').read_text().rstrip('\n')
+    return path,person_public_key(public)[0]
 
 
 def seed_account():
@@ -36,13 +44,63 @@ def seed_account():
     return user,directory
 
 
+async def register_and_send(root, identity, target, public_keys):
+    node = Machine(id='fixture',name='Synthetic Linux',mode='ssh',ssh_alias='fixture.invalid',
+                   expected_host_id='a'*32)
+    cfg = Config(data_dir=root/'data',machines=(node,),ssh_grants_enabled=True,
+                 ssh_grants_identity_file=identity)
+    monitor = Monitor(cfg)
+    monitor.start_sampler = lambda _node: None
+    monitor.history.prepare()
+    with monitor.history.connect() as db:
+        db.execute('INSERT INTO machine_observations VALUES (?,?,?,?,?)',
+                   (node.history_key,'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa','host',None,monitor.clock()))
+    monitor.history.close()
+    app = create_app(cfg,monitor=monitor)
+
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app),base_url='http://127.0.0.1') as api:
+        async def request(method, path, payload=None):
+            response = await api.request(method,path,json=payload)
+            response.raise_for_status()
+            return response.json()
+
+        person = (await request('POST','/api/people',{'name':'Grant fixture'}))['id']
+        expected = set()
+        for key in public_keys:
+            row = await request('POST',f'/api/ssh-grants/keys/{person}',{'public_key':key+' paste fixture'})
+            assert (row['public_key'],row['fingerprint']) == person_public_key(key)
+            expected.add(row['fingerprint'])
+        await request('PUT','/api/ssh-grants/targets/fixture',{
+            **{name:target[name] for name in ('host','port','account','host_key')},
+            'enabled':True,'verified':True,
+        })
+        preview = await request('POST','/api/ssh-grants/previews/fixture',{'action':'assign','person_ids':[person]})
+        assert {key['fingerprint'] for key in preview['keys']} == expected
+        await request('POST','/api/ssh-grants/confirm',{'preview_id':preview['preview_id']})
+        async with asyncio.timeout(10):
+            while True:
+                slots = (await request('GET',f'/api/ssh-grants/history?person={person}'))['slots']
+                assert all(row['status'] not in ('failed','possible','external') for row in slots), slots
+                if len(slots) == len(expected) and all(row['status'] == 'written' for row in slots):
+                    break
+                await asyncio.sleep(.05)
+        assert {row['fingerprint'] for row in slots} == expected
+        assert (await request('GET','/api/ssh-grants/history?source=fixture'))['slots'] == slots
+        for row in slots:
+            observed = await request('POST',f"/api/ssh-grants/history/{row['id']}/inspect",{'version':row['version']})
+            assert json.loads(observed['evidence']) == {'state':'observed','platform':True,'external':False}
+
+
 async def exercise(root, restricted, directory, account, port):
     host,key = pair(root,'host')
     identity,provision = pair(root,'provision')
     collection,collect_key = pair(root,'collection')
-    manual_key,manual_public = pair(root,'manual')
+    manual_key,manual_public = pair(root,'manual','rsa','-b','2048')
     receiver,receive_public = pair(root,'received')
     second,second_public = pair(root,'another')
+    rsa,rsa_public = pair(root,'rsa-reader','rsa','-b','2048')
+    ecdsa,ec_public = pair(root,'ecdsa-reader','ecdsa','-b','256')
     monitor = SimpleNamespace(config=SimpleNamespace(ssh_grants_identity_file=identity),
                               managed_ssh=SimpleNamespace(directory=root/'managed'))
     target = dict(host='127.0.0.1',port=port,account=ACCOUNT,host_key=key,host_fp=ed25519(key)[1])
@@ -86,11 +144,11 @@ AllowUsers {ACCOUNT}
                 raise AssertionError('local server not ready')
             known = root/'receiver-hosts'
             known.write_text(connection_info('fixture',target)['known_hosts']+'\n')
-            def login(private, cmd):
+            def login(private, cmd, *options):
                 return subprocess.run(['ssh','-F','/dev/null','-T','-p',str(port),'-i',str(private),
                                        '-oBatchMode=yes','-oIdentitiesOnly=yes','-oIdentityAgent=none',
                                        '-oStrictHostKeyChecking=yes','-oGlobalKnownHostsFile=/dev/null',
-                                       '-oUserKnownHostsFile='+str(known),f'{ACCOUNT}@127.0.0.1',cmd],
+                                       '-oUserKnownHostsFile='+str(known),*options,f'{ACCOUNT}@127.0.0.1',cmd],
                                       capture_output=True,timeout=8)
             platform = directory/'authorized_keys.wattline'
             assert login(receiver,'id -un').returncode != 0
@@ -99,7 +157,7 @@ AllowUsers {ACCOUNT}
             duplicate = await grant_ssh(monitor,target,key=manual_public,marker=mark+'1')
             assert duplicate == {'state':'external','platform':False,'external':True}, duplicate
             assert not platform.exists()
-            wrong = dict(target,host_key=manual_public)
+            wrong = dict(target,host_key=receive_public)
             denied = await grant_ssh(monitor,wrong,key=receive_public,marker=mark+'2')
             assert denied['state'] == 'failed', denied
             assert not platform.exists()
@@ -149,8 +207,26 @@ AllowUsers {ACCOUNT}
             fixed_command(helper)
             assert (await grant_ssh(monitor,target,fingerprint=ed25519(second_public)[1]))['platform']
             assert login(second,'id -un').stdout.decode().strip() == ACCOUNT
+            assert login(rsa,'id -un').returncode != 0
+            assert login(ecdsa,'id -un').returncode != 0
+            old_platform = platform.read_bytes()
+            await register_and_send(root,identity,target,(rsa_public,ec_public,receive_public))
+            assert platform.read_bytes().startswith(old_platform)
+            assert manual.read_bytes() == original
+            policy = run('/usr/sbin/sshd','-T','-f',str(path),capture_output=True,text=True).stdout
+            algs = next(line.split()[1].split(',') for line in policy.splitlines()
+                        if line.startswith('pubkeyacceptedalgorithms '))
+            assert 'ssh-rsa' not in algs and {'rsa-sha2-256','rsa-sha2-512'} <= set(algs)
+            result = login(rsa,'id -un','-vvv','-oPubkeyAcceptedAlgorithms=rsa-sha2-512,rsa-sha2-256')
+            assert result.returncode == 0 and result.stdout.decode().strip() == ACCOUNT, result.stderr
+            signature = next(alg for alg in ('rsa-sha2-512','rsa-sha2-256')
+                             if f'signing using {alg} '.encode() in result.stderr)
+            assert login(ecdsa,'id -un').stdout.decode().strip() == ACCOUNT
+            assert login(receiver,'id -un').stdout.decode().strip() == ACCOUNT
             print('PASS: nondefault port, verified host and separate identity, restricted command, real grant login,'
                   ' external options and coexistence, malformed source, read-only absence, path checks, and lost receipt after real write')
+            print(f'PASS: API registration, exact preview, real worker and bilateral ledger, mixed-key read-back,'
+                  f' signed login ({signature}, ECDSA, Ed25519), and unchanged sshd policy (no ssh-rsa)')
         finally:
             server.terminate()
             server.wait(timeout=5)

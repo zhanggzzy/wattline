@@ -8,7 +8,6 @@ import json
 import re
 import secrets
 import sqlite3
-import unicodedata
 
 from typing import Annotated
 
@@ -17,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 from .assignment_history import apply_resource_assignees, assignment_state
 from .groups import compute_key
 from .managed_ssh import HostKey
+from .ssh_public_key import clean
 
 KEY_PREFIX = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20'
 ACTIVE = ('queued', 'sending')
@@ -31,11 +31,8 @@ class GrantError(Exception):
         super().__init__(code)
 
 
-def clean(value):
-    return all(unicodedata.category(char)[0] != 'C' and char not in '\u2028\u2029' for char in value)
-
-
 def ed25519(value):
+    """Preserve the existing structural check for Ed25519 target host pins."""
     if not clean(value):
         raise ValueError('invalid_ed25519')
     match = re.fullmatch(r' *ssh-ed25519 +([A-Za-z0-9+/=]+)(?: +.*)?', value)

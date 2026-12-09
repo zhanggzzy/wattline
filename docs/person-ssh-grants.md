@@ -7,6 +7,15 @@ Normal assignment saves, unassignment, canvas changes, and registration do not
 connect to the target for key provisioning. Provisioning failures do not undo an
 assignment that was saved in the confirmation transaction.
 
+In the people directory, paste one plain line from the person's OpenSSH
+public-key file (.pub). There is no upload. The local OpenSSH parser determines
+which formats it can read, including RSA, Ed25519 and ECDSA when supported.
+Private keys, certificates, authorization options and multiple lines are not
+accepted. Comments are not stored as key material. The target must recognize
+the same format and its existing sshd policy still decides whether login is
+allowed. An ssh-rsa public key can authenticate using RSA/SHA-2. Wattline does
+not enable RSA/SHA-1 or adjust server policy.
+
 ## Instance setup
 
 Leave provisioning off unless **all** reachable Wattline writers are trusted to
@@ -48,7 +57,12 @@ Use a pre-existing unprivileged, non-root, non-sudo account. A shared Unix
 account does not provide per-person OS identity.
 
 Install the matching Wattline package in a **root-owned and non-user-writable**
-location on the target. Use an absolute Python path and ensure the user cannot
+location on the target. The controller and target both use the installed OpenSSH
+ssh-keygen at /usr/bin/ssh-keygen. Upgrade the helper with the controller before
+provisioning newly supported formats. Existing Ed25519 keys and grant history
+need no migration. An older helper cannot read a Wattline authorization file
+containing a newly supported type, and a rollback does not undo installed grants.
+Use an absolute Python path and ensure the user cannot
 modify the helper, its environment, its package, or its configuration. The
 controller identity opens only the fixed provisioning command, never a general
 login. Review the account shell and startup environment. The login account
@@ -109,9 +123,9 @@ verification. Never delete a line based solely on its label.
 
 Use the repository virtualenv and run `python -m pytest -q tests/test_ssh_grants.py`
 and `python tools/ssh_grants_browser_smoke.py`. For actual SSH, use a disposable
-Debian-based Linux image with Wattline's Python dependencies, OpenSSH client and
-server, and user-management tools. Run from the repository root. This never
-publishes a port or contacts a real target.
+Debian-based Linux image with Wattline's Python dependencies, the test HTTP
+client httpx, OpenSSH client and server, and user-management tools. Run from the
+repository root. This never publishes a port or contacts a real target.
 
 ```sh
 docker run --rm --network none --user 0:0 --entrypoint python \
@@ -129,6 +143,7 @@ docker build -t wattline-grant-test-fixture -f - . <<'DOCKERFILE'
 FROM wattline-grant-test-runtime
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server
+RUN python -m pip install 'httpx>=0.28.1,<1'
 DOCKERFILE
 ```
 

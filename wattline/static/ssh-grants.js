@@ -13,7 +13,7 @@
   const enabled = () => state.snapshot.ssh_grants?.enabled === true;
   const warnings = new Set(['target_ineligible','target_disabled','target_ambiguous','target_duplicate',
     'no_enabled_keys','preview_stale','prior_target_requires_review','grant_in_flight','key_owned',
-    'key_duplicate','invalid_ed25519','invalid_target','ledger_stale','writer_stop_required',
+    'key_duplicate','invalid_public_key','invalid_target','ledger_stale','writer_stop_required',
     'remote_verification_unavailable','target_verification_required']);
   const showError = (node, err) => {
     node.hidden = false;

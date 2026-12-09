@@ -1,5 +1,6 @@
 import base64
 import sqlite3
+import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,9 +12,10 @@ from wattline.history import History
 from wattline.history_schema import SCHEMA_VERSION
 from wattline.machine_views import SourceObservation
 from wattline.service import Monitor
-from wattline.ssh_grant_helper import fingerprint_line, fingerprints
+from wattline.ssh_grant_helper import fingerprints, platform_keys
 from wattline.ssh_grant_transport import connection_info
 from wattline.ssh_grants import KEY_PREFIX, GrantError, GrantStore, ReconcileInput, ed25519
+from wattline.ssh_public_key import person_public_key
 
 BOOT = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
 
@@ -78,23 +80,107 @@ def test_migrate_v16_keeps_original_people_and_assignments(tmp_path):
 @pytest.mark.parametrize('suffix',['\n','\tcomment','\x00','\u202e','\u2028'])
 def test_person_rejects_raw_input_even_when_key_itself_is_valid(suffix):
     with pytest.raises(ValueError):
-        ed25519(key(1)+suffix)
+        person_public_key(key(1)+suffix)
 
 
 def test_marker_and_authorized_keys_parsing():
     fp = ed25519(key(1))[1]
-    assert fingerprint_line('command="/bin/echo hello world",from="127.0.0.1",restrict '+key(1)+' label') == fp
+    assert fingerprints(('command="/bin/echo hello world",from="127.0.0.1",restrict '+key(1)+' label').encode()) == {fp}
     with pytest.raises(ValueError):
         fingerprints((key(1)+'\ninvalid\n').encode())
     with pytest.raises(ValueError):
-        fingerprint_line('not-an-option '+key(1))
+        fingerprints(('not-an-option '+key(1)).encode())
     with pytest.raises(ValueError):
-        ed25519('restrict '+key(1))
+        person_public_key('restrict '+key(1))
     result = connection_info('a',dict(zip(('host','port','account','host_key','host_fp'),
                                          target(host='2001:db8::1'))))
     assert result['known_hosts'].startswith('[2001:db8::1]:2222 ')
     assert result['command'].endswith('worker@2001:db8::1')
     assert 'StrictHostKeyChecking yes' in result['config']
+
+
+@pytest.fixture(scope='module')
+def generated_keys(tmp_path_factory):
+    root = tmp_path_factory.mktemp('person-keys')
+
+    def generate(kind, bits=()):
+        filename = root/kind
+        subprocess.run(['/usr/bin/ssh-keygen','-q','-t',kind,*bits,'-N','','-f',str(filename)],
+                       check=True, timeout=10)
+        return filename.with_suffix('.pub')
+
+    paths = [generate('ed25519'), generate('rsa', ('-b','1024')), generate('ecdsa', ('-b','256'))]
+    fingerprints = {}
+    for path in paths:
+        output = subprocess.check_output(['/usr/bin/ssh-keygen','-l','-E','sha256','-f',str(path)], timeout=5)
+        fingerprints[path.stem] = output.decode().split()[1]
+    subprocess.run(['/usr/bin/ssh-keygen','-q','-s',str(root/'ed25519'),'-I','local-fixture',str(paths[-1])],
+                   check=True, timeout=5)
+    return ({path.stem:path.read_text().rstrip('\n') for path in paths}, fingerprints,
+            (root/'ecdsa-cert.pub').read_text().rstrip('\n'), (root/'rsa').read_text())
+
+
+def test_mixed_sources_share_fingerprints_and_allow_preexisting_manual_cert(generated_keys):
+    keys, expected, cert, _ = generated_keys
+    normalized = dict(person_public_key(line) for line in keys.values())
+    assert set(normalized.values()) == set(expected.values())
+    ed_key = keys['ed25519']
+    assert person_public_key(ed_key) == ed25519(ed_key)
+    manual = '# fixture\n' + '\n'.join(keys.values()) + '\nrestrict\t'+keys['rsa'] + '\n'+cert+'\n'
+    assert fingerprints(manual.encode()) == set(expected.values())
+    assert fingerprints((cert+'\n').encode()) == {expected['ecdsa']}
+    marker = 'wattline:'+'a'*32+':1:'
+    content = ''.join(f'{key} {marker}{i}\n' for i,key in enumerate(normalized,1)).encode()
+    assert platform_keys(content) == {fp:marker+str(i) for i,fp in enumerate(normalized.values(),1)}
+    with pytest.raises(ValueError):
+        platform_keys(content+content)
+    with pytest.raises(ValueError):
+        platform_keys(f'{cert.rsplit(" ",1)[0]} {marker}4\n'.encode())
+
+
+def test_batch_fails_when_keygen_skips_damaged_body(generated_keys):
+    keys, _, _, _ = generated_keys
+    kind, blob, _ = keys['ecdsa'].split(' ',2)
+    bad = kind+' '+base64.b64encode(base64.b64decode(blob)+b'extra').decode()
+    with pytest.raises(ValueError):
+        person_public_key(bad)
+    with pytest.raises(ValueError):
+        fingerprints((keys['rsa']+'\n'+bad+'\n'+keys['ed25519']).encode())
+
+
+def test_preexisting_ed25519_queue_and_fingerprint_survive_reopen(local):
+    history,store,alice,_,_,keys,_ = local
+    confirm(store,'assign',[alice])
+    history.close()
+    history.prepare()
+    reopened = GrantStore(history)
+    job = reopened.begin(True)
+    assert (job['key'],job['fingerprint']) == (keys[0]['public_key'],keys[0]['fingerprint'])
+    assert person_public_key(job['key']) == (job['key'],job['fingerprint'])
+    assert platform_keys(f"{job['key']} {job['marker']}\n".encode()) == {job['fingerprint']:job['marker']}
+
+
+def test_general_key_api_semantics_and_digest_dedup(tmp_path, generated_keys):
+    keys, expected, cert, private = generated_keys
+    cfg = Config(data_dir=tmp_path,ssh_grants_enabled=True,ssh_grants_identity_file=tmp_path/'unused')
+    with TestClient(create_app(cfg),base_url='http://127.0.0.1') as api:
+        alice,bob = [api.post('/api/people',json={'name':n}).json()['id'] for n in ('Alice','Bob')]
+        route = f'/api/ssh-grants/keys/{alice}'
+        for kind, line in keys.items():
+            result = api.post(route,json={'public_key':line})
+            assert result.status_code == 201, result.text
+            assert result.json()['fingerprint'] == expected[kind]
+            assert result.json()['public_key'] == ' '.join(line.split()[:2])
+        kind, blob, _ = keys['rsa'].split(' ',2)
+        alternate = f'  {kind}  {blob}  other device  '
+        assert api.post(route,json={'public_key':alternate}).json()['detail']['code'] == 'key_duplicate'
+        assert api.post(f'/api/ssh-grants/keys/{bob}',json={'public_key':alternate}).json()['detail']['code'] == 'key_owned'
+        for bad in (private, cert, keys['rsa']+'\n'+keys['ecdsa'], 'restrict '+keys['rsa'],
+                    f'ssh-ed25519 {blob}', f'{kind} {blob[:-4]}', f'{kind} !@#$', 'not a key'):
+            result = api.post(route,json={'public_key':bad+' non-reflected-fixture'})
+            assert result.status_code == 422
+            assert result.json() == {'detail':{'code':'invalid_public_key'}}
+        assert len(api.get(route).json()['keys']) == 3
 
 
 @pytest.mark.parametrize('invalidate',['assignment','key','new_key','binding','projection','expiry'])

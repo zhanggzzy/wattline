@@ -2,11 +2,13 @@
 from fastapi import Depends, Query
 from fastapi.responses import JSONResponse
 import sqlite3
+from starlette.concurrency import run_in_threadpool
 
 from .ssh_grants import (
-    ConfirmInput, GrantError, KeyInput, KeySwitch, PreviewInput, ReconcileInput, TargetInput, clean, ed25519,
+    ConfirmInput, GrantError, KeyInput, KeySwitch, PreviewInput, ReconcileInput, TargetInput,
 )
 from .ssh_grant_transport import connection_info
+from .ssh_public_key import KeyParserUnavailable, clean, person_public_key
 
 
 def install_grant_api(app, service, same_origin_json):
@@ -33,11 +35,13 @@ def install_grant_api(app, service, same_origin_json):
     async def add_key(person: int, body: KeyInput):
         grants.require_enabled()
         try:
-            key, fp = ed25519(body.public_key)
             if not clean(body.note):
                 raise ValueError
+            key, fp = await run_in_threadpool(person_public_key, body.public_key)
         except ValueError:
-            raise GrantError('invalid_ed25519',422) from None
+            raise GrantError('invalid_public_key',422) from None
+        except KeyParserUnavailable:
+            raise GrantError('provisioning_unavailable',503) from None
         return await call(grants.mutate,store.add_key,person,key,fp,body.note.strip())
 
     @app.put('/api/ssh-grants/keys/{person}/{key}',dependencies=write)

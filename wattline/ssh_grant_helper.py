@@ -9,21 +9,15 @@ import pwd
 import re
 import secrets
 import stat
-import subprocess
 import sys
-from tempfile import NamedTemporaryFile
 
-from .ssh_grants import ed25519
 from .ssh_grant_transport import REMOTE_COMMAND
+from .ssh_public_key import FINGERPRINT, openssh_fingerprints, person_public_key, public_material
 
 MAX_FILE = 1024 * 1024
 MAX_LINE = 8192
 NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}')
 MARKER = re.compile(r'wattline:[0-9a-f]{32}:[1-9][0-9]{0,18}:[1-9][0-9]{0,18}')
-FINGERPRINT = re.compile(r'SHA256:[A-Za-z0-9+/]{43}')
-TYPES = re.compile(r'(?:ssh-(?:rsa|dss|ed25519)|ecdsa-sha2-nistp(?:256|384|521)'
-                   r'|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)'
-                   r'(?:-cert-v01@openssh\.com)?')
 OPTION = re.compile(r'[a-zA-Z0-9-]+(?:="(?:[^"\\]|\\.)*")?')
 FLAGS = frozenset('cert-authority restrict agent-forwarding no-agent-forwarding port-forwarding no-port-forwarding '
                   'pty no-pty user-rc no-user-rc x11-forwarding no-x11-forwarding no-touch-required verify-required'.split())
@@ -64,52 +58,40 @@ def check_options(block):
     raise ValueError('empty options')
 
 
-def fingerprint_line(line):
+def authorization_key(line):
     if len(line)>MAX_LINE or any(ord(ch)<32 and ch!='\t' for ch in line) or '\x7f' in line:
         raise ValueError('invalid authorization line')
     line = line.strip(' \t')
     if not line or line.startswith('#'):
         return None
     field, rest = first_field(line)
-    if not TYPES.fullmatch(field):
+    try:
+        return public_material(field, re.split(r'[ \t]+',rest,maxsplit=1)[0], allow_certificate=True)
+    except ValueError:
         check_options(field)
         field, rest = first_field(rest)
-    if not TYPES.fullmatch(field):
-        raise ValueError('unknown key type')
-    encoded = re.split(r'[ \t]+',rest,maxsplit=1)[0]
-    if not re.fullmatch(r'[A-Za-z0-9+/=]+',encoded):
-        raise ValueError('invalid public key')
-    public = f'{field} {encoded}'
-    if field == 'ssh-ed25519':
-        return ed25519(public)[1]
-    # Ask OpenSSH about this single bare public key, never about a multi-line file
-    # whose unparseable entries it can silently skip.
-    with NamedTemporaryFile() as item:
-        item.write(public.encode('ascii')+b'\n')
-        item.flush()
-        result = subprocess.run(['/usr/bin/ssh-keygen','-l','-E','sha256','-f',item.name],
-                                capture_output=True,timeout=2,check=True)
-        fp = result.stdout.decode('ascii').split()[1]
-    if not FINGERPRINT.fullmatch(fp):
-        raise ValueError('invalid fingerprint')
-    return fp
+    return public_material(field, re.split(r'[ \t]+',rest,maxsplit=1)[0], allow_certificate=True)
 
 
 def fingerprints(raw):
-    return {fp for line in raw.decode('utf-8').split('\n') if (fp := fingerprint_line(line))}
+    keys = [key for line in raw.decode('utf-8').split('\n') if (key := authorization_key(line))]
+    return set(openssh_fingerprints(keys, allow_certificate=True))
 
 
 def platform_keys(raw):
-    keys = {}
+    keys, markers = [], []
     for line in raw.decode('ascii').split('\n'):
         if not line or line.startswith('#'):
             continue
         key_type, encoded, marker = line.split(' ')
-        key, fp = ed25519(f'{key_type} {encoded}')
-        if line != f'{key} {marker}' or not MARKER.fullmatch(marker) or fp in keys:
+        if not MARKER.fullmatch(marker):
             raise ValueError('invalid platform authorization')
-        keys[fp] = marker
-    return keys
+        keys.append(public_material(key_type, encoded))
+        markers.append(marker)
+    result = dict(zip(openssh_fingerprints(keys), markers, strict=True))
+    if len(result) != len(keys):
+        raise ValueError('duplicate platform authorization')
+    return result
 
 
 def safe_info(info, kind, owners, disallowed):
@@ -177,7 +159,7 @@ def restricted_keys(path):
 def protocol(args, payload):
     op = payload.get('op')
     if op == 'grant' and payload.keys() == {'op','key','marker'}:
-        key, fp = ed25519(payload['key'])
+        key, fp = person_public_key(payload['key'])
         marker = payload['marker']
         if key != payload['key'] or not MARKER.fullmatch(marker):
             raise ValueError('invalid grant')
@@ -225,7 +207,7 @@ def protocol(args, payload):
             if platform_keys(read_file(args.platform,directory,{uid},required=True)).get(fp) != marker:
                 return {'state':'possible'}
             return {'state':'written','platform':True,'external':False}
-    except (OSError, ValueError, subprocess.SubprocessError, IndexError):
+    except (OSError, ValueError):
         return {'state':'possible' if changed else 'failed'}
 
 

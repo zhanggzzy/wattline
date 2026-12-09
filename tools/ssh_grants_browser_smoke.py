@@ -2,6 +2,7 @@
 import argparse
 import base64
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 
 from fastapi.testclient import TestClient
@@ -21,6 +22,10 @@ def key(n):
 def exercise(browser):
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
+        rsa = root/'browser-rsa'
+        subprocess.run(['/usr/bin/ssh-keygen','-q','-t','rsa','-b','2048','-N','','-f',str(rsa)],
+                       check=True, timeout=10)
+        rsa_public = rsa.with_suffix('.pub').read_text().rstrip('\n')
         node = Machine(id='fixture',name='Synthetic Linux',mode='ssh',ssh_alias='fixture.invalid',
                        expected_host_id='a'*32)
         config = Config(data_dir=root,machines=(node,),ssh_grants_enabled=True,
@@ -51,7 +56,12 @@ def exercise(browser):
                 page.locator(f'[data-grant-person="{bob}"]').click()
                 dialog = page.locator('#grant-dialog')
                 expect(dialog).to_be_visible()
-                dialog.locator('[name=key]').fill(key(2))
+                assert dialog.locator('input[type=file]').count() == 0
+                text = dialog.get_by_label('粘贴单行 SSH 公钥（.pub）')
+                text.fill('restrict '+rsa_public)
+                dialog.locator('#grant-key-form button').click()
+                expect(dialog.locator('#grant-error')).to_contain_text('单行公钥')
+                text.fill(rsa_public)
                 dialog.locator('[name=note]').fill('Synthetic laptop')
                 dialog.locator('#grant-key-form button').click()
                 expect(dialog.locator('[data-grant-switch]')).to_have_count(1)
@@ -116,10 +126,21 @@ def exercise(browser):
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth')
                 assert api.get(f'/api/ssh-grants/history?person={bob}').json()['slots'][0]['status'] == 'removed'
+                page.locator('#grant-close').click()
+                page.locator('#breadcrumb [data-overview]').click()
+                page.locator('#overview-tab-machine').click()
+                page.locator('[data-people-directory]').click()
+                page.locator(f'[data-grant-person="{bob}"]').click()
+                dialog.get_by_label('Paste a single-line SSH public key (.pub)').fill('bad key')
+                dialog.locator('#grant-key-form button').click()
+                expect(dialog.locator('#grant-error')).to_contain_text('plain public key supported by OpenSSH')
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth')
                 assert not errors, errors
             finally:
                 page.close()
-    print('PASS: people keys, target binding, cancel/confirm exact preview, real HTTP queue with mocked SSH, '
+    print('PASS: RSA paste (no upload) and bilingual invalid-key feedback, target binding, '
+          'cancel/confirm exact preview, real HTTP queue with mocked SSH, '
           'manual reconciliation, bilateral history, connection template, narrow bilingual and forced-colors dialogs')
 
 

@@ -37,10 +37,28 @@ def check_schedule(browser):
             try:
                 page.locator('[data-workspace-schedule]').click()
                 expect(page.locator('#schedule-state')).to_contain_text('Asia/Shanghai')
+                expect(page.locator('.page-title .eyebrow')).to_contain_text('使用安排')
+                assert page.locator('meta[name="text-scale"][content="scale"]').count() == 1
+                schedule_select = page.locator('#schedule-period').evaluate(
+                    "el => ({radius: getComputedStyle(el).borderTopLeftRadius, height: el.getBoundingClientRect().height})")
+                assert schedule_select['radius'] == '8px' and schedule_select['height'] >= 44, schedule_select
                 page.locator('#schedule-period').select_option('day')
                 expect(page.locator('.schedule-lane .schedule-block')).to_have_count(2)
                 expect(page.locator('.schedule-anomaly .critical')).to_have_count(1)
                 assert page.locator('.schedule-lane .schedule-block').first.bounding_box()['width'] > 0
+                # Verify 850px expanded-sidebar schedule keeps usable track at 100% and auto-switches to cards at 200% root text scale.
+                page.set_viewport_size({'width':850,'height':900})
+                expect(page.locator('.schedule-grid')).to_be_visible()
+                panel_box = page.locator('#schedule-panel').bounding_box()
+                track_box = page.locator('.schedule-tracks').first.bounding_box()
+                assert track_box['width'] >= 160 and track_box['x'] + track_box['width'] <= panel_box['x'] + panel_box['width'] + 1, (panel_box, track_box)
+                page.evaluate("document.documentElement.style.fontSize = '32px'")
+                expect(page.locator('.schedule-grid')).to_be_hidden()
+                expect(page.locator('.schedule-semantic table')).to_be_visible()
+                assert 'Person  One' in page.locator('.schedule-spans').first.text_content()
+                assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
+                page.evaluate("document.documentElement.style.fontSize = ''")
+                page.set_viewport_size({'width':1440,'height':1000})
                 page.locator('#schedule-view').click()
                 expect(page.locator('.schedule-semantic table')).to_be_visible()
                 assert 'Person  One' in page.locator('.schedule-spans').first.text_content()
@@ -49,6 +67,8 @@ def check_schedule(browser):
                     expect(page.locator('.schedule-semantic table')).to_be_visible()
                     assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
                     assert page.locator('.schedule-device').first.bounding_box()['height'] >= 44
+                    caption_box = page.locator('.schedule-semantic caption').bounding_box()
+                    assert caption_box['width'] <= 2 and caption_box['height'] <= 2, caption_box
                 page.locator('#schedule-period').select_option('custom')
                 page.locator('[name=first]').fill('2026-09-01')
                 page.locator('[name=last]').fill('2026-09-03')
@@ -95,10 +115,36 @@ def check_canvas(browser):
             page.reload()
             try:
                 page.locator('[data-workspace-allocate]').click()
+                expect(page.locator('.page-title .eyebrow')).to_contain_text('分配画布')
                 expect(page.locator('#allocation-stage [data-machine-target=fixture]')).to_have_count(1)
                 expect(page.locator('.allocation-cluster')).to_have_count(2)
                 expect(page.locator('.allocation-room').first).to_have_css('border-top-style','solid')
                 expect(page.locator('.allocation-cluster').first).to_have_css('border-top-style','dashed')
+                page.wait_for_function('allocation.tasks.length === 1')
+                expect(page.locator('#allocation-stage .alloc-tag').first).to_be_visible()
+                tag_box = page.locator('#allocation-stage .alloc-tag').first.bounding_box()
+                detach_box = page.locator('#allocation-stage .alloc-tag .alloc-detach').first.bounding_box()
+                assert tag_box['height'] < 36, tag_box
+                assert detach_box['width'] >= 24 and detach_box['height'] >= 24, detach_box
+                pressed_bg = page.locator('#allocation-lines').evaluate('el => getComputedStyle(el).backgroundColor')
+                unpressed_bg = page.locator('#allocation-lock').evaluate('el => getComputedStyle(el).backgroundColor')
+                assert pressed_bg != unpressed_bg, (pressed_bg, unpressed_bg)
+                page.emulate_media(forced_colors='active')
+                page.evaluate('document.activeElement?.blur()')
+                pool_active = page.locator('#allocation-pool-people')
+                pool_active_fc = pool_active.evaluate(
+                    'el => { const cs = getComputedStyle(el); return {focusVisible: el.matches(":focus-visible"), outline: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth}; }')
+                pool_inactive_fc = page.locator('#allocation-pool-tasks').evaluate(
+                    'el => { const cs = getComputedStyle(el); return {outline: cs.outlineStyle, borderWidth: cs.borderTopWidth}; }')
+                assert not pool_active_fc['focusVisible'] and pool_active_fc['outline'] == 'none' and pool_active_fc['border'] == 'solid' and pool_active_fc['borderWidth'] == '2px', pool_active_fc
+                assert pool_inactive_fc['outline'] == 'none' and pool_inactive_fc['borderWidth'] == '0px', pool_inactive_fc
+                page.locator('#allocation-dock [data-workspace-manage]').focus()
+                page.keyboard.press('Tab')
+                expect(pool_active).to_be_focused()
+                pool_focused_fc = pool_active.evaluate(
+                    'el => { const cs = getComputedStyle(el); return {focusVisible: el.matches(":focus-visible"), outline: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth}; }')
+                assert pool_focused_fc['focusVisible'] and pool_focused_fc['border'] == 'solid' and pool_focused_fc['borderWidth'] == '2px' and pool_focused_fc['outline'] == 'solid' and pool_focused_fc['outlineWidth'] == '3px' and pool_focused_fc['outlineOffset'] == '3px', pool_focused_fc
+                page.emulate_media(forced_colors='none')
                 item = page.locator('#allocation-stage [data-canvas-item="machine:fixture"]')
                 item.focus()
                 page.keyboard.press('Enter')
@@ -107,12 +153,20 @@ def check_canvas(browser):
                 page.keyboard.press('ArrowRight')
                 assert abs(item.bounding_box()['x'] - x - 20) < 1
                 expect(page.locator('#allocation-save')).to_be_disabled()
+                page.evaluate('() => { window.__allocNodeBefore = document.querySelector("#allocation-stage [data-canvas-item=\\"machine:fixture\\"]"); window.__allocDialogClosed = false; }')
                 page.keyboard.press('m')
                 expect(page.locator('#allocation-edit-dialog')).to_be_visible()
+                expect(page.locator('#allocation-edit-dialog')).to_have_attribute('aria-labelledby','allocation-edit-dialog-title')
+                expect(page.locator('#allocation-edit-dialog-title')).to_be_visible()
+                page.evaluate('() => document.getElementById("allocation-edit-dialog").addEventListener("close", () => { window.__allocDialogClosed = true; }, {once:true})')
                 page.keyboard.press('Escape')
+                page.wait_for_function('window.__allocDialogClosed')
+                expect(page.locator('#allocation-edit-dialog')).to_be_hidden()
                 expect(item).to_be_focused()
+                assert page.evaluate('() => { const cur = document.querySelector("#allocation-stage [data-canvas-item=\\"machine:fixture\\"]"); return cur === window.__allocNodeBefore && document.activeElement === cur; }')
                 page.keyboard.press('Escape')
                 expect(item).to_have_attribute('aria-pressed','false')
+                expect(item).to_be_visible()
                 stage = page.locator('#allocation-stage').bounding_box()
                 loc = item.bounding_box()
                 x,y = loc['x']+loc['width']/2,loc['y']+loc['height']/2
@@ -159,8 +213,12 @@ def check_canvas(browser):
                     assert len(page.locator('#rail-links button').all()) == 5
                     assert all(button.bounding_box()['height'] >= 44 and button.bounding_box()['width'] >= 44
                                for button in page.locator('#rail-links button').all())
+                    for selector in ('#allocation-refresh', '#allocation-dock .allocation-actions .control:visible', '.alloc-pool-items .control:visible', '.allocation-pool-switch button:visible'):
+                        boxes = [el.bounding_box() for el in page.locator(selector).all()]
+                        assert boxes and all(box['height'] >= 44 and box['width'] >= 44 for box in boxes), (width, selector, boxes)
                     narrow = page.locator('#allocation-mobile [data-allocation-edit=fixture]')
                     assert narrow.bounding_box()['height'] >= 44
+                    expect(page.locator('#allocation-draft')).to_have_css('position','static')
                 narrow.click()
                 editor = page.locator('#allocation-edit-dialog')
                 editor.locator(f'[name=person_ids][value="{p2}"]').check()
@@ -178,6 +236,87 @@ def check_canvas(browser):
                 assert not errors, errors
             finally:
                 page.close()
+            # Coarse-pointer 1440px touch-target verification (tag detach & dock buttons >= 44px)
+            touch_page, touch_errors = open_api_page(browser, client, has_touch=True)
+            try:
+                touch_page.set_viewport_size({'width':1440,'height':1050})
+                touch_page.evaluate("(coords) => localStorage.setItem('wattline.allocate.layout.v1',JSON.stringify(coords))",coords)
+                touch_page.reload()
+                assert touch_page.evaluate("matchMedia('(pointer: coarse)').matches")
+                touch_page.locator('[data-workspace-allocate]').click()
+                touch_page.wait_for_function('allocation.tasks.length === 1')
+                expect(touch_page.locator('#allocation-stage .alloc-tag .alloc-detach').first).to_be_visible()
+                detach_btn = touch_page.locator('#allocation-stage .alloc-tag .alloc-detach').first
+                coarse_detach = detach_btn.bounding_box()
+                assert coarse_detach['width'] >= 44 and coarse_detach['height'] >= 44, coarse_detach
+                # Verify zoomed-out stage keeps >= 44px rendered touch targets at 90% and min zoom (60%).
+                touch_page.locator('#allocation-out').click()
+                zoom90_detach = detach_btn.bounding_box()
+                assert zoom90_detach['width'] >= 44 and zoom90_detach['height'] >= 44, zoom90_detach
+                for _ in range(3):
+                    touch_page.locator('#allocation-out').click()
+                zoom60_detach = detach_btn.bounding_box()
+                assert zoom60_detach['width'] >= 44 and zoom60_detach['height'] >= 44, zoom60_detach
+                touch_page.locator('#allocation-reset-zoom').click()
+                for selector in ('#allocation-refresh', '#allocation-dock .allocation-actions .control:visible', '.alloc-pool-items .control:visible'):
+                    boxes = [el.bounding_box() for el in touch_page.locator(selector).all()]
+                    assert boxes and all(box['height'] >= 44 for box in boxes), (selector, boxes)
+                assert not touch_errors, touch_errors
+            finally:
+                touch_page.close()
+            # Delayed GET /api/tasks returning while machine editor is open must render on Escape cancel and restore focus.
+            delayed_page, delayed_errors = open_api_page(browser, client)
+            try:
+                held_tasks = []
+                delayed_page.route(ORIGIN + '/api/tasks', lambda route: held_tasks.append(route))
+                delayed_page.locator('#rail-links [data-workspace-allocate]').click()
+                delayed_page.locator('#allocation-pool-tasks').click()
+                delayed_item = delayed_page.locator('#allocation-stage [data-canvas-item="machine:fixture"]')
+                delayed_item.focus()
+                delayed_page.keyboard.press('m')
+                delayed_editor = delayed_page.locator('#allocation-edit-dialog')
+                expect(delayed_editor).to_be_visible()
+                assert len(held_tasks) == 1, held_tasks
+                task_response = client.get('/api/tasks')
+                held_tasks.pop().fulfill(body=task_response.content, status=task_response.status_code, content_type='application/json')
+                delayed_page.wait_for_function('allocation.tasks.length === 1 && allocation.pendingPaint === true')
+                delayed_task = delayed_page.locator(f'.alloc-pool-items [data-canvas-item="task:{note["id"]}"]')
+                assert delayed_task.count() == 0
+                delayed_page.keyboard.press('Escape')
+                expect(delayed_editor).to_be_hidden()
+                expect(delayed_task).to_have_count(1)
+                expect(delayed_task).to_be_visible()
+                expect(delayed_item).to_be_focused()
+                assert not delayed_errors, delayed_errors
+            finally:
+                delayed_page.close()
+            # Delayed GET /api/tasks returning between pointerdown and pointerup must not break card click selection.
+            click_page, click_errors = open_api_page(browser, client)
+            try:
+                held_click_tasks = []
+                click_page.route(ORIGIN + '/api/tasks', lambda route: held_click_tasks.append(route))
+                click_page.locator('#rail-links [data-workspace-allocate]').click()
+                click_page.locator('#allocation-pool-tasks').click()
+                click_item = click_page.locator('#allocation-stage [data-canvas-item="machine:fixture"]')
+                expect(click_item).to_have_attribute('aria-pressed', 'false')
+                click_box = click_item.bounding_box()
+                assert click_box is not None
+                click_page.mouse.move(click_box['x'] + click_box['width'] / 2, click_box['y'] + click_box['height'] / 2)
+                click_page.mouse.down()
+                assert len(held_click_tasks) == 1, held_click_tasks
+                task_response = client.get('/api/tasks')
+                held_click_tasks.pop().fulfill(body=task_response.content, status=task_response.status_code, content_type='application/json')
+                click_page.wait_for_function('allocation.tasks.length === 1 && allocation.pendingPaint === true')
+                click_task = click_page.locator(f'.alloc-pool-items [data-canvas-item="task:{note["id"]}"]')
+                assert click_task.count() == 0
+                click_page.mouse.up()
+                expect(click_task).to_have_count(1)
+                expect(click_task).to_be_visible()
+                expect(click_item).to_have_attribute('aria-pressed', 'true')
+                assert click_page.evaluate('allocation.pendingPaint === false')
+                assert not click_errors, click_errors
+            finally:
+                click_page.close()
 
 
 if __name__ == '__main__':

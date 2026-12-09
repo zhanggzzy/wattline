@@ -3,7 +3,7 @@
 const allocation = {
   coords:{}, draft:{}, undo:[], redo:[], tasks:[], selected:null, pool:'people',
   locked:false, lines:true, dock:true, zoom:1, pan:{x:0,y:0}, drag:null,
-  saving:false, message:'', bad:null, proposal:null, request:null,
+  saving:false, message:'', bad:null, proposal:null, request:null, pendingPaint:false,
 };
 const allocationFields = ['room_id','cluster_ids','person_ids','shared','task_ids'];
 const allocRoom = id => groupRecord('room',id)?.name ?? t('no_room');
@@ -172,6 +172,8 @@ function canvasMove(key, x, y, original, resize=false) {
 function positionAllocation() {
   const stage = byId('allocation-stage');
   if (!stage) return;
+  const touchScale = allocation.zoom < 1 ? Math.ceil((1 / Math.max(0.4, allocation.zoom)) * 1000) / 1000 : 1;
+  stage.style.setProperty('--stage-touch-scale', touchScale.toFixed(3));
   stage.style.transform = `translate(${allocation.pan.x}px,${allocation.pan.y}px) scale(${allocation.zoom})`;
   for (const element of stage.querySelectorAll('[data-canvas-box]')) {
     const box = allocation.coords[element.dataset.canvasBox];
@@ -191,7 +193,7 @@ function positionAllocation() {
 }
 
 function allocationPage() {
-  return `<section class="page-title">${heading(t('allocation_canvas'))}</section>
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('allocation_canvas')}</p>${heading(t('allocation_canvas'))}</div></section>
   <section id="allocation-page" class="allocation-page ${allocation.dock ? '' : 'allocation-dock-closed'}">
     <div id="allocation-spatial" class="allocation-spatial">
       <div class="allocation-stage-head"><strong>${t('allocation_map')}</strong>
@@ -203,7 +205,7 @@ function allocationPage() {
     </div>
     <aside id="allocation-dock" class="panel allocation-dock">
       <section class="allocation-tools">
-        <strong>${t('allocation_tools')}</strong>
+        <strong class="allocation-dock-title">${t('allocation_tools')}</strong>
         <div class="allocation-actions">
           ${allocationButton('allocation-lock','allocation_lock','aria-pressed="'+allocation.locked+'"')}
           ${allocationButton('allocation-lines','allocation_lines','aria-pressed="'+allocation.lines+'"')}
@@ -295,7 +297,7 @@ function allocationMobile() {
         const value = allocationValue(row.id);
         const people = value.shared ? t('shared_user') : value.person_ids.map(allocPerson).join(' · ') || t('unassigned');
         return `<article class="allocation-mobile-card" data-machine-target="${escape(row.id)}">
-          ${allocControl('machine',row.id,row.name)} <button type="button" class="control" data-allocation-edit="${escape(row.id)}">${t('allocation_edit')}</button>
+          <div class="allocation-mobile-card-head">${allocControl('machine',row.id,row.name)} <button type="button" class="control" data-allocation-edit="${escape(row.id)}">${t('allocation_edit')}</button></div>
           <p>${escape(people)}</p><small>${escape([...value.cluster_ids.map(allocCluster),
             ...value.task_ids.map(id => allocTask(id)?.title ?? t('allocation_task_missing'))].join(' · '))}</small></article>`;
       }).join('')}</section>` : '';
@@ -305,6 +307,7 @@ function allocationMobile() {
 function paintAllocation(keep=false) {
   const stage = byId('allocation-stage');
   if (!stage) return;
+  allocation.pendingPaint = false;
   const focus = keep ? document.activeElement : null;
   const selector = focus?.dataset.canvasItem ? `[data-canvas-item="${CSS.escape(focus.dataset.canvasItem)}"]` : null;
   const mobile = focus?.closest('.allocation-mobile');
@@ -332,9 +335,9 @@ function allocationPersonToken(entry) {
 
 function allocationPool() {
   const tasks = allocation.pool === 'tasks';
-  return `<div class="allocation-actions">
-      ${allocationButton('allocation-pool-people','people_directory','aria-pressed="'+!tasks+'"')}
-      ${allocationButton('allocation-pool-tasks','allocation_tasks','aria-pressed="'+tasks+'"')}
+  return `<div class="seg allocation-pool-switch" role="group" aria-label="${t('allocation_tools')}">
+      <button id="allocation-pool-people" type="button" aria-pressed="${!tasks}">${t('people_directory')}</button>
+      <button id="allocation-pool-tasks" type="button" aria-pressed="${tasks}">${t('allocation_tasks')}</button>
     </div>
     ${tasks ? `${allocationButton('allocation-new-task','allocation_add_task')}
       <div class="alloc-pool-items">${allocation.tasks.map(entry => {
@@ -446,8 +449,9 @@ function allocationDialog(id,title,content,actions) {
     dialog.className = 'machine-dialog allocation-dialog';
     document.body.append(dialog);
   }
-  dialog.setAttribute('aria-label',title);
-  dialog.innerHTML = `<form><h2>${escape(title)}</h2>${content}
+  const titleId = id+'-title';
+  dialog.setAttribute('aria-labelledby',titleId);
+  dialog.innerHTML = `<form><h2 id="${escape(titleId)}">${escape(title)}</h2>${content}
     <p class="form-error" role="alert" hidden></p><div class="dialog-actions">${actions}</div></form>`;
   dialog.querySelector('[data-dialog-cancel]').addEventListener('click', () => dialog.close());
   dialog.showModal();
@@ -478,9 +482,11 @@ function openAllocationEditor(id,anchor) {
   };
   form.elements.shared.addEventListener('change',sync);
   sync();
+  let submitted = false;
   dialog.addEventListener('close', () => {
-    paintAllocation(true);
-    if (anchor?.id && byId(anchor.id)) byId(anchor.id).focus();
+    if (submitted || allocation.pendingPaint) paintAllocation(true);
+    if (anchor?.isConnected) anchor.focus();
+    else if (anchor?.id && byId(anchor.id)) byId(anchor.id).focus();
     else if (anchor?.dataset.allocationEdit) {
       byId('allocation-mobile')?.querySelector(`[data-allocation-edit="${CSS.escape(id)}"]`)?.focus();
     } else {
@@ -494,6 +500,7 @@ function openAllocationEditor(id,anchor) {
     const fields = new FormData(event.currentTarget);
     changeAllocation(id,{room_id:fields.get('room_id') || null, cluster_ids:fields.getAll('cluster_ids'),
       person_ids:fields.getAll('person_ids').map(Number),shared:fields.has('shared'),task_ids:fields.getAll('task_ids')},false);
+    submitted = true;
     dialog.close();
   });
 }
@@ -509,7 +516,10 @@ async function fetchAllocationTasks(quiet=false) {
     if (controller.signal.aborted) return;
     const changed = JSON.stringify(parsed) !== JSON.stringify(allocation.tasks);
     allocation.tasks = parsed;
-    if (changed && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+    if (changed) {
+      if (!allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+      else allocation.pendingPaint = true;
+    }
   } catch {
     if (!quiet && !controller.signal.aborted) allocationMessage('allocation_unavailable');
   }
@@ -558,6 +568,9 @@ function openTaskEditor(task) {
     void run(task ? 'PUT' : 'POST',{title:data.get('title'),note:data.get('note') || null,
       owner_person_id:data.get('owner_person_id') ? Number(data.get('owner_person_id')) : null});
   });
+  dialog.addEventListener('close', () => {
+    if (allocation.pendingPaint && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+  }, {once:true});
   byId('allocation-task-remove')?.addEventListener('click',event => {
     if (!event.currentTarget.hasAttribute('data-confirm')) {
       event.currentTarget.dataset.confirm = 'true';
@@ -604,6 +617,9 @@ function resolveAllocationConflicts(items) {
     dialog.close();
     void saveAllocationDraft();
   });
+  dialog.addEventListener('close', () => {
+    if (allocation.pendingPaint && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+  }, {once:true});
   dialog.querySelector('[data-dialog-cancel]').focus();
 }
 
@@ -736,13 +752,24 @@ function finishAllocationGesture(event,cancel=false) {
   const gesture = allocation.drag;
   if (!gesture || event && event.pointerId !== gesture.pointer) return;
   allocation.drag = null;
-  if (!gesture.moved) return;
+  if (!gesture.moved) {
+    if (allocation.pendingPaint) {
+      window.setTimeout(() => {
+        if (state.page === 'allocate' && allocation.pendingPaint && !allocation.drag &&
+            !allocation.proposal && !document.querySelector('dialog[open]')) {
+          paintAllocation(true);
+        }
+      }, 0);
+    }
+    return;
+  }
   allocation.skipClickUntil = performance.now()+140;
   if (cancel || gesture.blocked) {
     allocation.coords = gesture.original;
     allocation.pan = gesture.pan;
     allocationMessage(cancel ? 'allocation_restore_position' : 'allocation_room_collision');
-    positionAllocation();
+    if (allocation.pendingPaint && !allocation.proposal && !document.querySelector('dialog[open]')) paintAllocation(true);
+    else positionAllocation();
     return;
   }
   if (gesture.key?.startsWith('machine:') && !allocation.locked && !event.altKey) {
@@ -756,6 +783,13 @@ function finishAllocationGesture(event,cancel=false) {
 document.addEventListener('pointermove',allocationMove,{passive:false});
 document.addEventListener('pointerup',event => finishAllocationGesture(event));
 document.addEventListener('pointercancel',event => finishAllocationGesture(event,true));
+document.addEventListener('close',event => {
+  if (state.page === 'allocate' && event.target instanceof HTMLDialogElement &&
+      !event.target.classList.contains('allocation-dialog') &&
+      allocation.pendingPaint && !allocation.drag && !allocation.proposal && !document.querySelector('dialog[open]')) {
+    paintAllocation(true);
+  }
+},true);
 
 function mountAllocation() {
   const root = byId('allocation-page');

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
 <title>Wattline</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/monitor.css">
@@ -80,7 +81,7 @@
           <p id="managed-ssh-account" data-i18n="managed_ssh_account">请使用已获授权的低权限监控账号，由你确认账号权限。</p>
           <button type="button" class="control" id="managed-ssh-verify" data-i18n="managed_ssh_verify">核验主机指纹</button>
           <div id="managed-ssh-key" hidden>
-            <p id="managed-ssh-fingerprint" role="status"></p>
+            <p id="managed-ssh-fingerprint" class="mono" role="status"></p>
             <p id="managed-ssh-trusted" data-i18n="managed_ssh_trusted" hidden>与本实例已信任的主机指纹一致。</p>
             <label id="managed-ssh-check" class="check-label" hidden><input type="checkbox" id="managed-ssh-confirm"><span data-i18n="managed_ssh_confirm">我已通过可信渠道核对该主机指纹</span></label>
           </div>

@@ -291,17 +291,27 @@ function railMachines(hosts, host) {
   list.scrollTo(scroll);
 }
 
+const navShapes = {
+  overview: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>',
+  alerts: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5"/><circle cx="12" cy="16" r="0.9" fill="currentColor" stroke="none"/>',
+  schedule: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M8 2.5v3.5M16 2.5v3.5M3.5 9.5h17M8.5 13.5h3M12.5 16.5h4"/>',
+  allocate: '<rect x="3.5" y="4" width="10.5" height="9" rx="1.5"/><rect x="10" y="11" width="10.5" height="9" rx="1.5" stroke-dasharray="2.5 2"/>',
+  manage: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="11" cy="17" r="1.8" fill="currentColor" stroke="none"/>',
+};
+function navGlyph(kind) {
+  return `<span class="nav-icon" data-nav-icon="${kind}" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false">${navShapes[kind]}</svg></span>`;
+}
 function navigation(hosts, host) {
   byId('rail-links').innerHTML = `<button class="rail-nav" type="button" data-overview aria-label="${t('overview')}" title="${t('overview')}" ${host || state.page ? '' : 'aria-current="page"'}>
-      <span class="overview-icon" aria-hidden="true"></span><strong>${t('overview')}</strong></button>
-    ${typedResources() ? `<button type="button" class="rail-nav" data-alert-center aria-label="${t('alerts_center')}" ${state.page === 'alerts' ? 'aria-current="page"' : ''}>
-      <span aria-hidden="true">!</span><strong>${t('alerts_center')}</strong></button>` : ''}
+      ${navGlyph('overview')}<strong>${t('overview')}</strong></button>
+    ${typedResources() ? `<button type="button" class="rail-nav" data-alert-center aria-label="${t('alerts_center')}" title="${t('alerts_center')}" ${state.page === 'alerts' ? 'aria-current="page"' : ''}>
+      ${navGlyph('alerts')}<strong>${t('alerts_center')}</strong></button>` : ''}
     ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-schedule aria-label="${t('usage_schedule')}" title="${t('usage_schedule')}"
-      ${state.page === 'schedule' ? 'aria-current="page"' : ''}><span aria-hidden="true">▦</span><strong>${t('usage_schedule')}</strong></button>` : ''}
+      ${state.page === 'schedule' ? 'aria-current="page"' : ''}>${navGlyph('schedule')}<strong>${t('usage_schedule')}</strong></button>` : ''}
     ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-allocate aria-label="${t('allocation_canvas')}" title="${t('allocation_canvas')}"
-      ${state.page === 'allocate' ? 'aria-current="page"' : ''}><span aria-hidden="true">⬚</span><strong>${t('allocation_canvas')}</strong></button>` : ''}
-    ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-manage aria-label="${t('group_management')}"
-      ${state.page === 'manage' ? 'aria-current="page"' : ''}><span aria-hidden="true">≡</span><strong>${t('group_management')}</strong></button>` : ''}`;
+      ${state.page === 'allocate' ? 'aria-current="page"' : ''}>${navGlyph('allocate')}<strong>${t('allocation_canvas')}</strong></button>` : ''}
+    ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-manage aria-label="${t('group_management')}" title="${t('group_management')}"
+      ${state.page === 'manage' ? 'aria-current="page"' : ''}>${navGlyph('manage')}<strong>${t('group_management')}</strong></button>` : ''}`;
   railMachines(hosts, host);
   byId('breadcrumb').innerHTML = state.page === 'alerts'
     ? `<button type="button" data-overview class="crumb-button">${t('overview')}</button><span aria-hidden="true">›</span><strong>${t('alerts_center')}</strong>`
@@ -439,7 +449,7 @@ function overviewCards() {
 
 function overviewPage(hosts) {
   const issues = hosts.filter(host => ['warning','offline','unknown','stale'].includes(host.status));
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / OVERVIEW</p>${heading(t('compute_at_a_glance'))}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('overview')}</p>${heading(t('compute_at_a_glance'))}
       <p>${t('current_machine_and_physical_gpu_status_with_trends_over_the_last')}</p></div>
       <div class="title-actions">${globalConfigurationButton()}
       <button type="button" class="control primary-control" data-add-machine ${configUnavailable() ? 'disabled' : ''}>${t(typedResources() ? 'add_resource' : 'add_machine')}</button></div></section>
@@ -699,7 +709,7 @@ function focusPage(host, device) {
 
 function archivePage(host) {
   const archive = state.archive;
-  const title = `<section class="page-title"><div>${heading(t('archive_analysis'))}<p>${escape(host.name)}
+  const title = `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('archive_analysis')}</p>${heading(t('archive_analysis'))}<p>${escape(host.name)}
     ${archive.source ? ' · '+escape(sourceLabel(sourceForId(host,archive.source))) : ''}</p></div>
     <button type="button" id="exit-archive" class="control">${t('back_to_machine')}</button></section>`;
   if (archive.status === 'preparing') {
@@ -841,12 +851,12 @@ function sshEvidenceContent(host) {
   const messages = {disabled:'ssh_evidence_disabled', unavailable:'ssh_evidence_unavailable',
     empty:'ssh_evidence_empty', observed:'ssh_evidence_observed'};
   const labels = {login:'ssh_event_login', logout:'ssh_event_logout'};
-  return `<h2>${t('ssh_evidence')}</h2><p>${t(messages[evidence.state])}</p>` +
+  return `<div class="panel-head"><h2>${t('ssh_evidence')}</h2></div><div class="panel-body"><p>${t(messages[evidence.state])}</p>` +
     (items.length ? `<ul>${items.map(event => {
       const noLaterLogout = event.kind === 'login' && !items.some(other =>
         other.account === event.account && other.kind === 'logout' && other.at >= event.at);
       return `<li><b>${escape(event.account)}</b> · ${t(labels[event.kind])} · ${escape(time(event.at))}${noLaterLogout ? ' · '+t('ssh_no_logout') : ''}</li>`;
-    }).join('')}</ul>` : '');
+    }).join('')}</ul>` : '') + '</div>';
 }
 function sshEvidenceCard(host) {
   return `<section id="ssh-evidence" class="panel resource-panel ssh-evidence">${sshEvidenceContent(host)}</section>`;
@@ -863,7 +873,7 @@ function hostPage(host, device) {
   const showCpu = active.includes('cpu') || resources?.cpu_percent != null;
   const showMemory = active.includes('memory') || resources?.memory_percent != null || unlimited;
   const containerSource = container ? sourceLabel(sourceForId(host,host.reading_source_id)) : '';
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / NODE</p>${heading(host.name,statusBadge)}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('machine')}</p>${heading(host.name,statusBadge)}
     <p><span class="mono">${escape(host.address)}</span> ${host.hardware_kind ? ` · ${hardwareLabel(host.hardware_kind)}` : ''} · ${host.mode==='ssh' ? 'SSH' : t('local')}
     ${windowsHost(host) ? ' · Windows' : ''}${container ? t('container_scope_m077') : ''}${device ? ' · '+escape(device.name || 'NVIDIA GPU') : ''}</p>
     ${assigneeSummary(host)}${deviceGroupLinks(host)}</div>
@@ -1530,7 +1540,7 @@ function drawChart(instance) {
       t(group ? group.groups.length ? 'loading_historical_samples' : 'no_groups_for_chart' : 'no_enabled_machines');
     byId('chart-tip'+chart.suffix).hidden = true;
     ctx.font = '12px system-ui, sans-serif';
-    ctx.fillStyle = '#526862';
+    ctx.fillStyle = '#52657a';
     ctx.textAlign = 'center';
     ctx.fillText(summary.textContent,width/2,height/2);
     return;
@@ -1549,7 +1559,7 @@ function drawChart(instance) {
   const axisUnit = series[0].unit === '%' || (!state.machine && chart.metric === 'power') ? series[0].unit : '';
   for (let i=0;i<=4;i++) {
     const value = ceiling*i/4;
-    ctx.fillStyle = '#526862';
+    ctx.fillStyle = '#52657a';
     ctx.fillText(fmt(value, axisUnit, Number.isInteger(value) ? 0 : 1),left-6,y(value));
     ctx.strokeStyle = '#e9f0ec';
     ctx.lineWidth = 1;
@@ -2474,7 +2484,7 @@ function paintTooltip(ctx, series, layout, width, chart) {
   if (!point) return;
   const position = x(point.time);
   ctx.lineWidth = 1;
-  ctx.strokeStyle = '#b4c7bd';
+  ctx.strokeStyle = '#9fb3cc';
   ctx.beginPath();
   ctx.moveTo(position, top);
   ctx.lineTo(position, bottom);
@@ -2538,7 +2548,7 @@ function storagePage(host) {
       .map(value => fmt(Number.isFinite(value) ? value/1024**2 : null,' MiB/s',1)).join(' / '),''],
     [t('storage_adapter'),host.adapter ?? '—',sample?.identity ?? ''],
   ];
-  return `<section class="page-title"><div>${heading(host.name,status(host.status,machineStates[host.status]))}
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('storage_resource')}</p>${heading(host.name,status(host.status,machineStates[host.status]))}
     <p>${hardwareLabel(host.storage_kind)} · ${t('last_valid_sample')} ${escape(time(host.last_success_at))}</p>${assigneeSummary(host)}${deviceGroupLinks(host)}</div>
     ${resourceActions()}</section>
     ${deviceAlerts(host)}
@@ -2546,9 +2556,9 @@ function storagePage(host) {
     <section class="metrics">${cards.map(([label,value,foot]) => `<article class="metric"><p class="metric-name">${label}</p><strong>${escape(value)}</strong><small>${escape(foot)}</small></article>`).join('')}</section>
     <div class="column details-layout">
     ${host.status === 'pending' && !host.last_success_at ? '' : chartPanel(host,null)}
-    <section class="panel resource-panel"><h2>${t('storage_pool')}</h2>${basicTable([t('device_name'),t('storage_health'),t('storage_capacity')],
+    <section class="panel resource-panel"><div class="panel-head"><h2>${t('storage_pool')}</h2></div>${basicTable([t('device_name'),t('storage_health'),t('storage_capacity')],
       pools.map(pool => [escape(pool.name),health(pool.health),capacityLabel(pool)]))}</section>
-    ${host.storage_kind === 'storage_cluster' ? `<section class="panel resource-panel"><h2>${t('storage_members')}</h2>${basicTable(
+    ${host.storage_kind === 'storage_cluster' ? `<section class="panel resource-panel"><div class="panel-head"><h2>${t('storage_members')}</h2></div>${basicTable(
       [t('device_name'),t('storage_health'),t('storage_capacity')],members.map(member => [escape(member.name+(member.role ? ' · '+member.role : '')),
         health(member.health),bytesLabel(member.capacity_bytes)]))}</section>` : ''}</div>`;
 }
@@ -2590,12 +2600,19 @@ function deviceAlerts(host) {
   return alerts.length ? `<div class="message resource-issue">${alerts.map(event => eventButton(event,alertName(event))).join('')}</div>` : '';
 }
 
+function alertStatusTone(event) {
+  if (event.status === 'active') return event.severity === 'critical' ? 'offline' : 'warning';
+  if (event.status === 'resolved') return 'normal';
+  return 'free';
+}
+
 function alertCenter() {
-  return `<section class="page-title">${heading(t('alerts_center'))}</section>
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('alerts_center')}</p>${heading(t('alerts_center'))}</div></section>
     <div class="alert-columns"><section class="panel resource-panel" aria-label="${t('alerts_all')}">
-      <div class="tools"><label>${t('status')} <select id="alert-status">${['all','active','resolved','closed'].map(key =>
+      <div class="panel-head"><h2>${t('alerts_all')}</h2></div>
+      <div class="tools tools-flow"><label class="workspace-filter"><span>${t('status')}</span><select id="alert-status">${['all','active','resolved','closed'].map(key =>
         `<option value="${key}" ${key === state.alertFilter ? 'selected' : ''}>${t(key === 'all' ? 'all' : `alert_${key}`)}</option>`).join('')}</select></label>
-      <label>${t('resource_kind')} <select id="alert-kind">${['all','cpu','gpu','nas','storage_cluster','unconfirmed'].map(key =>
+      <label class="workspace-filter"><span>${t('resource_kind')}</span><select id="alert-kind">${['all','cpu','gpu','nas','storage_cluster','unconfirmed'].map(key =>
         `<option value="${key}" ${key === state.alertKind ? 'selected' : ''}>${key === 'all' ? t('all') : hardwareLabel(key)}</option>`).join('')}</select></label>
       <input type="search" class="search" id="alert-search" aria-label="${t('alert_filter')}" placeholder="${t('alert_filter')}" value="${escape(state.alertQuery)}"></div>
       <div id="alert-rows"></div></section><section class="panel resource-panel" id="alert-detail" aria-label="${t('alert_evidence')}"></section></div>`;
@@ -2613,17 +2630,24 @@ function paintAlerts() {
   const matches = events.filter(event => (state.alertFilter === 'all' || state.alertFilter === event.status)
     && (state.alertKind === 'all' || state.alertKind === event.kind)
     && (event.name+' '+alertName(event)+' '+event.id).toLocaleLowerCase().includes(query));
-  rows.innerHTML = matches.length ? basicTable([t('status'),t('alert_evidence'),t('alert_first_at'),t('alert_recovered_at')],
-    matches.map(event => [t(`alert_${event.status}`),eventButton(event,event.name+' · '+alertName(event),'row-open'),
-      eventTime(event.first_at),eventTime(event.recovered_at)]))
-    : `<p class="empty" role="status">${t(state.alertError ? 'alerts_unavailable' : state.alerts ? 'alert_no_matches' : 'loading_historical_samples')}</p>`;
-  if (events.length < (state.alerts?.total ?? 0)) rows.insertAdjacentHTML('beforeend',
-    `<button type="button" class="control" data-more-alerts>${t('alert_load_more')}</button>`);
   const selected = matches.find(event => event.id === state.event) ||
     (state.directAlert?.id === state.event ? state.directAlert : null) || matches[0];
+  rows.innerHTML = matches.length ? `<table class="resource-table"><thead><tr>${[t('status'),t('alert_evidence'),t('alert_first_at'),t('alert_recovered_at')]
+      .map(label => `<th scope="col">${escape(label)}</th>`).join('')}</tr></thead><tbody>${matches.map(event => {
+      const current = selected?.id === event.id;
+      return `<tr class="${current ? 'alert-row-selected' : ''}">
+        <td data-label="${escape(t('status'))}">${status(alertStatusTone(event),t(`alert_${event.status}`))}</td>
+        <td data-label="${escape(t('alert_evidence'))}"><button type="button" class="row-open" data-event="${event.id}" ${current ? 'aria-current="true"' : ''}>${escape(event.name+' · '+alertName(event))}</button></td>
+        <td data-label="${escape(t('alert_first_at'))}" class="value">${eventTime(event.first_at)}</td>
+        <td data-label="${escape(t('alert_recovered_at'))}" class="value">${eventTime(event.recovered_at)}</td></tr>`;
+    }).join('')}</tbody></table>`
+    : `<p class="empty" role="status">${t(state.alertError ? 'alerts_unavailable' : state.alerts ? 'alert_no_matches' : 'loading_historical_samples')}</p>`;
+  if (events.length < (state.alerts?.total ?? 0)) rows.insertAdjacentHTML('beforeend',
+    `<div class="alert-load-more"><button type="button" class="control" data-more-alerts>${t('alert_load_more')}</button></div>`);
   const device = selected && nodes().find(node => node.id === selected.resource);
-  detail.innerHTML = selected ? `<h2>${escape(selected.name)} · ${alertName(selected)}</h2>
-    <p>${t(`alert_${selected.status}`)} · #${selected.id}</p><dl class="event-facts">
+  detail.innerHTML = selected ? `<div class="panel-head"><h2>${escape(selected.name)} · ${alertName(selected)}</h2>
+    <div class="title-actions">${status(alertStatusTone(selected),t(`alert_${selected.status}`))}<small class="mono">#${selected.id}</small></div></div>
+    <div class="alert-detail-body"><dl class="event-facts">
     ${[['alert_first_at','first_at'],['alert_last_at','last_at'],['alert_recovered_at','recovered_at'],
       ['alert_closed_at','closed_at'],['last_valid_sample','last_success_at']].map(([label,key]) =>
       `<dt>${t(label)}</dt><dd>${escape(eventTime(selected[key],true))}</dd>`).join('')}</dl>
@@ -2631,7 +2655,7 @@ function paintAlerts() {
     ${selected.recovery_evidence ? `<p>${escape(alertEvidence(selected.recovery_evidence))}</p>` : ''}
     ${selected.closure_reason ? `<p>${escape(alertEvidence(selected.closure_reason))}</p>` : ''}
     ${device ? deviceGroupLinks(device) : ''}
-    ${deviceButton(selected.resource)}` : '<p class="empty">—</p>';
+    ${deviceButton(selected.resource)}</div>` : '<p class="empty">—</p>';
   if (focusedEvent) rows.querySelector(`[data-event="${CSS.escape(focusedEvent)}"]`)?.focus({preventScroll:true});
   else if (focusedDevice) detail.querySelector(`[data-host="${CSS.escape(focusedDevice)}"]`)?.focus({preventScroll:true});
 }

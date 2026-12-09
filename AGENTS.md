@@ -14,6 +14,12 @@ OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 <command>
 
 按官方 propose/apply/update skills 推进。用户已明确授权初始化或连续实施时按该授权执行，不重复请求许可；未授权的实施仍遵守 skill 的规划边界。首次已授权接入时先执行官方 init，再建立首个 change 和计划，然后实施仓库流程。历史补档必须标明事后整理时间、真实事件时间、来源及当时是否采用 OpenSpec，不能把本次检查写成当时执行。
 
+## Frontend design system
+
+所有新增或修改的前端视图、组件、样式和弹窗都必须遵守 `docs/frontend-design-system.md`（基于 Google Chrome `modern-web-guidance` v1.0.4，保持零框架迁移与零新增运行时依赖）。
+
+关键硬性约束：`wattline/static/monitor.css` 严格按 `@layer tokens, base, layout, components, views, utilities` 归层，禁止在文件末尾追加无层补丁；统一复用 `:root` 蓝灰令牌，禁止新增硬编码杂色或旧版绿色残留，空闲/中性态保持蓝灰；保留 `<meta name="text-scale" content="scale">` 与 `rem` 字号，禁止固定 `px` 锁死根字号；表单控件、`aria-pressed` 开关、`:not(:disabled, [aria-disabled="true"])` 悬停护栏、单色 `24×24` 内联 SVG 导航图标、`.page-title` + `.eyebrow` + 通栏 `.panel-head` 及带 `aria-labelledby` 的原生 `<dialog class="machine-dialog">` 须与既有工作台一致；同步覆盖 `forced-colors: active`、`prefers-contrast: more`、`prefers-reduced-motion: reduce`，保持 `320..1440px` 中英文 0 文档横向溢出，且不破坏既有的深色侧栏单色与 Canvas 回归契约。新增组件交付前须逐项对照 `docs/frontend-design-system.md` 第 8 节检查清单。
+
 ## Verification and delivery
 
 使用 Python >=3.11 和本仓库任务 `.venv`，按 `pyproject.toml` 安装依赖。测试用临时数据和合成夹具；保留容器视角、未知归属、固定主机身份、单节点清理和冷归档完整性等已有行为。按改动执行适当的现有测试、语法和 diff 检查，并 strict 校验 change：

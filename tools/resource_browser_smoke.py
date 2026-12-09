@@ -17,7 +17,7 @@ ORIGIN = 'http://localhost'
 OUT = Path(__file__).resolve().parents[1] / 'artifacts'
 
 
-def open_api_page(browser, client):
+def open_api_page(browser, client, has_touch=False):
     def forward(route):
         request = route.request
         if not request.url.startswith(ORIGIN+'/'):
@@ -28,7 +28,7 @@ def open_api_page(browser, client):
         route.fulfill(status=response.status_code, body=response.content,
                       content_type=response.headers.get('content-type'))
 
-    page = browser.new_page(viewport={'width':1440,'height':1000})
+    page = browser.new_page(viewport={'width':1440,'height':1000}, has_touch=has_touch)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     page.route('**/*', forward)
@@ -330,9 +330,40 @@ def check_resources(browser):
             expect(page.get_by_text('Synthetic member · data', exact=True)).to_be_visible()
 
             page.locator('#rail-nav [data-overview]').click()
-            page.locator('.attention-panel [data-event]').press('Enter')
+            expect(page.locator('.page-title .eyebrow')).to_contain_text('机器总览')
+            assert page.locator('#rail-links .nav-icon svg').count() == 5
+            locale_color = page.locator('#locale-select').evaluate('el => getComputedStyle(el).color')
+            assert locale_color != 'rgb(35, 75, 62)', locale_color
+            from wattline.resources import update_alerts
+            with monitor.history.connect() as db:
+                update_alerts(db,'east-cpu','cpu','east-cpu',int(time.time()*1000),
+                              {'collection':('warning','synthetic second alert')},{},None)
+            page.locator('.attention-panel [data-event]').first.press('Enter')
+            expect(page.locator('.page-title .eyebrow')).to_contain_text('告警中心')
             expect(page.locator('#alert-detail')).to_contain_text('Synthetic NAS')
             expect(page.locator('#alert-detail')).to_contain_text('Z')
+            expect(page.locator('#alert-status')).to_have_css('border-top-left-radius','8px')
+            expect(page.locator('#alert-rows tbody tr')).to_have_count(2)
+            expect(page.locator('#alert-rows .alert-row-selected [aria-current="true"]')).to_have_count(1)
+            page.emulate_media(forced_colors='active')
+            page.evaluate('document.activeElement?.blur()')
+            selected_btn = page.locator('#alert-rows .alert-row-selected [aria-current="true"]')
+            selected_fc = selected_btn.evaluate(
+                'el => { const cs = getComputedStyle(el); const td = getComputedStyle(el.closest("tr").querySelector("td")); return {focusVisible: el.matches(":focus-visible"), outline: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth, rowStartWidth: td.borderLeftWidth, rowStartStyle: td.borderLeftStyle}; }')
+            unselected_fc = page.locator('#alert-rows tbody tr:not(.alert-row-selected) .row-open').first.evaluate(
+                'el => { const cs = getComputedStyle(el); const td = getComputedStyle(el.closest("tr").querySelector("td")); return {outline: cs.outlineStyle, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth, rowStartWidth: td.borderLeftWidth}; }')
+            assert not selected_fc['focusVisible'] and selected_fc['outline'] == 'none' and selected_fc['border'] == 'solid' and selected_fc['borderWidth'] == '2px' and selected_fc['rowStartStyle'] == 'solid' and selected_fc['rowStartWidth'] == '4px', selected_fc
+            assert unselected_fc['outline'] == 'none' and unselected_fc['borderWidth'] == '0px' and unselected_fc['rowStartWidth'] != '4px', unselected_fc
+            page.locator('#alert-search').focus()
+            for _ in range(6):
+                page.keyboard.press('Tab')
+                if selected_btn.evaluate('el => el === document.activeElement'):
+                    break
+            expect(selected_btn).to_be_focused()
+            focused_fc = selected_btn.evaluate(
+                'el => { const cs = getComputedStyle(el); return {focusVisible: el.matches(":focus-visible"), outline: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth}; }')
+            assert focused_fc['focusVisible'] and focused_fc['border'] == 'solid' and focused_fc['borderWidth'] == '2px' and focused_fc['outline'] == 'solid' and focused_fc['outlineWidth'] == '3px' and focused_fc['outlineOffset'] == '3px', focused_fc
+            page.emulate_media(forced_colors='none')
             page.locator('#alert-detail [data-host]').click()
             expect(page.locator('#page-heading')).to_contain_text('Synthetic NAS')
             page.set_viewport_size({'width':390,'height':844})
@@ -347,6 +378,7 @@ def check_resources(browser):
 def check_groups(page, client):
     owner = client.post('/api/people',json={'name':'Synthetic owner'}).json()['id']
     page.locator('#rail-nav [data-workspace-manage]').click()
+    expect(page.locator('.page-title .eyebrow')).to_contain_text('资源管理')
     expect(page.locator('#manage-tab-room')).to_have_attribute('aria-selected','true')
 
     def add_room(name, person=''):
@@ -517,6 +549,8 @@ def check_layered_configuration(browser):
             page.get_by_role('button',name='Configure',exact=True).click()
             expect(machine_dialog.locator('#machine-configuration-summary')).to_contain_text('512 MiB')
             assert machine_dialog.evaluate('dialog => dialog.scrollWidth <= dialog.clientWidth')
+            select_height = machine_dialog.locator('select[name=room_id]').bounding_box()['height']
+            assert select_height >= 44, select_height
             page.locator('[data-remove-machine]').click()
             expect(page.locator('#remove-dialog')).to_be_visible()
             assert not deletes

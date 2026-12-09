@@ -327,14 +327,18 @@ python tools/planning_browser_smoke.py
 
 Screenshots are written to the ignored `artifacts/` directory. An existing
 Chromium binary can be supplied with `--browser /path/to/chromium`.
-See [design and verification notes](docs/frontend-redesign.md) for guidance
-sources, coverage, compatibility, and review handoff.
+See [frontend design system](docs/frontend-design-system.md) for standing UI
+tokens, CSS layer rules, component anatomy, accessibility invariants, and the
+new-component checklist, and [design and verification notes](docs/frontend-redesign.md)
+for guidance sources, coverage, compatibility, and review handoff.
 
 ## Development changes
 
 All source, tests, configuration, dependency, build script, and repository
 documentation changes follow the versioned [repository instructions](AGENTS.md)
-and [OpenSpec workflow](openspec/README.md). Use the six unchanged official
+and [OpenSpec workflow](openspec/README.md). Frontend UI additions and style
+changes must also follow the [frontend design system](docs/frontend-design-system.md)
+to keep new components consistent across views. Use the six unchanged official
 skills in `.agents/skills/` and the pinned OpenSpec CLI **1.14.2**.
 
 The [AN-25 retrospective](docs/history/an25-frontend-retrospective.md) records

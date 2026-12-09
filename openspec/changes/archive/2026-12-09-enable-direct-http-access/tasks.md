@@ -15,8 +15,8 @@
 ## 4. Integration and handoff
 
 - [x] 4.1 Run the repository suite, strict and diff checks, and synthetic non-loopback TCP and available local Compose/browser checks. Record reproducible commands, outcomes, baseline, scope and limits in [verification.md](verification.md).
-- [ ] 4.2 Complete independent review against the local candidate, implementation, access boundary, and verification evidence.
-- [ ] 4.3 Integrate the accepted result and verify the remote main SHA through Mika.
+- [x] 4.2 Complete independent review against the local candidate, implementation, access boundary, and verification evidence. See [review and integration](review-and-integration.md).
+- [x] 4.3 Integrate the accepted result and verify the remote main SHA through Mika. See [review and integration](review-and-integration.md).
 
 ## Workflow follow-up
 

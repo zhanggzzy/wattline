@@ -49,3 +49,11 @@ Refactored views and native `<dialog>` overlays SHALL maintain readable spacing,
 #### Scenario: Allocation Canvas tags and native dialog accessibility
 - **WHEN** an operator inspects machine cards on the desktop Allocation Canvas or opens machine/allocation dialogs
 - **THEN** detachable cluster, assignee, and task tags remain compact (not stretched to 40px by global button rules) while keeping accessible detach targets, Managed SSH and assignee pickers inside `#machine-dialog` are visually grouped with uniform 44px field heights, and dynamically created allocation dialogs reference their heading via `aria-labelledby`.
+
+### Requirement: Documented design-system constraints in repository entry points
+
+Repository documentation SHALL maintain a standing frontend design-system guide (`docs/frontend-design-system.md`) covering CSS layer placement, token usage, typography/text-scale rules, native form and toggle states, iconography, panel/dialog anatomy, accessibility modes, and verified invariants, and SHALL reference these constraints from `AGENTS.md`, `README.md`, and `openspec/config.yaml` so subsequent frontend additions remain consistent.
+
+#### Scenario: A maintainer or agent adds a new frontend view or component
+- **WHEN** a contributor starts a new frontend change by reading `AGENTS.md`, `README.md`, and `openspec/config.yaml`
+- **THEN** the mandatory frontend design-system constraints and standing guide `docs/frontend-design-system.md` are immediately discoverable before editing stylesheets or templates.

@@ -5,6 +5,7 @@ context: |
   Do not read private node configurations or run real collection for development.
   Use synthetic fixtures and temporary data. Documents stay local unless requested.
   Historical backfills must identify retrospective authorship and actual event dates.
+  Frontend UI and stylesheet changes must follow docs/frontend-design-system.md (layered CSS tokens, rem typography, styled native controls, accessibility modes, and verified visual invariants; no legacy green residue).
 rules:
   proposal:
     - State the issue, scope, acceptance conditions, and compatibility impact.

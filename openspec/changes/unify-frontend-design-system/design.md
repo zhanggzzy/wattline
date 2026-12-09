@@ -51,6 +51,10 @@ Key existing behavioral and test contracts that MUST remain intact:
   - Upgrade Alert Center with styled filter controls, semantic status pills, selected-row highlight (`aria-current="true"`), and structured `#alert-detail` card header + tabular metadata.
   - Refine `#machine-dialog` width (`540px`), uniform `44px` select height, inset `#managed-ssh-fields` card, spaced `#registration-user` section, `.dialog-actions` divider, and `aria-labelledby` on `allocationDialog()`.
 
+### 6. Project Documentation & Future-Component Guardrails
+- **Decision**: Publish `docs/frontend-design-system.md` as the single standing reference for Wattline's frontend design tokens, CSS layers, component anatomy, accessibility baselines, verified test invariants, and new-component checklist; add concise pointers and hard constraints to `AGENTS.md` (first file read by repo agents), `openspec/config.yaml` (auto-injected into every OpenSpec `propose`/`apply` run), `README.md`, and `docs/frontend-redesign.md`.
+- **Rationale**: Recording design rationale only in a historical redesign note (`docs/frontend-redesign.md`) failed to prevent drift across subsequent v4.1 refactors because agents and maintainers consult `AGENTS.md`, `README.md`, and `openspec/config.yaml` first. Co-locating a short enforceable rule block in those entry points and linking to one detailed specification doc keeps maintenance lightweight while preventing future divergence.
+
 ## Risks / Trade-offs
 
 - **[Risk] Changing CSS selectors or colors breaks exact assertions in existing Playwright smoke suites** → Mitigation: Audited every `getComputedStyle`, `to_have_css`, `bounding_box`, and canvas stroke assertion in `tools/*.py` upfront; preserve exact verified tokens (`#101f35`, `#c3cee0`, `#6bd4ad`, `#ffc66f`, `#fa9b8b`, `#ffffff`, `#e9f0ec`, `#aebcce`, `#496781`) and re-run all three browser suites after every major change.

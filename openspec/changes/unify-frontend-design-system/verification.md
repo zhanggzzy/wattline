@@ -37,6 +37,27 @@ Captured 12 full-page desktop (`1440×960`) and mobile (`390×844`) views using 
 
 Key before/after comparison screenshots are delivered as issue attachments on AN-369.
 
+## Standing Documentation Update (Task 4.3)
+
+Following user feedback on AN-369, standing frontend design-system constraints were codified across project documentation entry points:
+- `docs/frontend-design-system.md`: authoritative standing guide covering `@layer tokens, base, layout, components, views, utilities`, blue-slate design tokens and non-green neutral state constraints, `<meta name="text-scale" content="scale">` and `rem` typography, uniform native controls / `:not(:disabled, [aria-disabled="true"])` / `aria-pressed` states, uniform `24×24` monochrome SVG nav icons, `.page-title` + `.eyebrow` + flush `.panel-head` anatomy, responsive `@container` tables and native `<dialog class="machine-dialog">` contracts, `forced-colors` / `prefers-contrast` / `prefers-reduced-motion` parity, verified visual/test invariants, and a 10-point Pre-PR checklist.
+- `AGENTS.md`: added `## Frontend design system` section with mandatory guardrails and pointer to `docs/frontend-design-system.md`.
+- `README.md`: linked `docs/frontend-design-system.md` from `## Tests` and `## Development changes`.
+- `openspec/config.yaml`: added frontend design-system constraint line to `context:` so future OpenSpec `propose`/`apply` runs inherit it automatically.
+- `docs/frontend-redesign.md`: cross-linked the AN-369 redesign mapping to `docs/frontend-design-system.md`.
+
+Re-verified after the documentation update:
+
+| Check | Command | Exit Code | Key Output |
+| --- | --- | --- | --- |
+| OpenSpec context & config parse | `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 context --json` & `instructions proposal --change unify-frontend-design-system --json` | `0` | Valid root & `CONTEXT_HAS_FDS: True` (`docs/frontend-design-system.md` injected) |
+| OpenSpec strict & apply progress | `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 validate unify-frontend-design-system --strict` & `instructions apply --change unify-frontend-design-system --json` | `0` | `Change 'unify-frontend-design-system' is valid`; `8/10` tasks complete (`5.1`, `5.2` unchecked) |
+| Official skills SHA-256 | `openspec/skills-lock.json` verification script | `0` | `6 official skills: SHA-256 PASS` |
+| JS syntax & i18n | `for f in wattline/static/*.js; do node --check "$f"; done` & `node tools/test_i18n.cjs` | `0` | All 7 JS files PASS; `616 message keys` PASS |
+| Unit & backend tests | `.venv/bin/python -m pytest -q` | `0` | `155 passed, 2 skipped, 1 warning` |
+| Full synthetic browser suites | `.venv/bin/python tools/browser_smoke.py`, `resource_browser_smoke.py`, `planning_browser_smoke.py` | `0` | All 3 suites `PASS` (Chromium `159.0.8154.6`, `page_errors: []`) |
+| Git hygiene & `AGENTS.md` check | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean; staged `AGENTS.md` contains only generic repository conventions (no runtime injection block) |
+
 ## Uncovered Scope & Limitations
 
 - **Self-verification only**: Independent review (`tasks.md` 5.1) and spec sync / archive / `main` integration by Mika (`tasks.md` 5.2) are not yet completed and remain unchecked.

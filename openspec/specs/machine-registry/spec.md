@@ -261,3 +261,10 @@ Global configuration SHALL expose a localized choice to inherit from startup con
 #### Scenario: Continue supporting legacy idle-memory clients
 - **WHEN** a client reads the existing idle-memory policy or saves only the existing idle-memory field without a version
 - **THEN** the legacy fields and semantics are preserved, and the operation leaves the SSH override unchanged
+
+### Requirement: Local removal of a managed SSH source
+The removal confirmation for a managed SSH source SHALL state that the target keeps the Wattline public key. Removal SHALL use the existing local removal behavior and SHALL NOT connect to the remote target, remove its public key or automatically modify local managed host trust.
+
+#### Scenario: Remove and re-enroll a managed source
+- **WHEN** a managed source is removed and later enrolled again without an identity change
+- **THEN** only its local monitoring and data were removed, and the enrollment can reuse the same authorized public key and trusted host key

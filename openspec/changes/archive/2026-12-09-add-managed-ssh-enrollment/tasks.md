@@ -14,8 +14,8 @@
 ## 3. Verification and handoff
 
 - [x] 3.1 Record implementation verification, regression suite, Compose compatibility, browser checks, strict and diff checks in [verification.md](verification.md), with limitations.
-- [ ] 3.2 Independent reviewer verifies the actual candidate, change and test evidence.
-- [ ] 3.3 Mika integrates the reviewed candidate and verifies the remote main SHA.
+- [x] 3.2 Independent reviewer verifies the actual candidate, change and test evidence.
+- [x] 3.3 Mika integrates the reviewed candidate and verifies the remote main SHA.
 
 ## Workflow follow-up
 

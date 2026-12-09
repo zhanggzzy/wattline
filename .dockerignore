@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!pyproject.toml
+!README.md
+!docker/
+docker/**
+!docker/healthcheck.py
+!wattline/
+wattline/**
+!wattline/*.py
+!wattline/windows_probe.ps1
+!wattline/static/
+wattline/static/**
+!wattline/static/*.html
+!wattline/static/*.css
+!wattline/static/*.js

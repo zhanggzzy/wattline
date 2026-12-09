@@ -1,0 +1,9 @@
+services:
+  wattline:
+    volumes:
+      - type: bind
+        source: ${WATTLINE_SSH_DIR:-./wattline-local/ssh}
+        target: /home/wattline/.ssh
+        read_only: true
+        bind:
+          create_host_path: false

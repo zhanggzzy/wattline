@@ -1,0 +1,30 @@
+services:
+  wattline:
+    build:
+      context: .
+      args:
+        WATTLINE_INSTALL_FEISHU: ${WATTLINE_INSTALL_FEISHU:-0}
+    network_mode: host
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - type: bind
+        source: ${WATTLINE_CONFIG_DIR:-./wattline-local/config}
+        target: /etc/wattline
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WATTLINE_DATA_DIR:-./wattline-local/data}
+        target: /var/lib/wattline/data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: [CMD, python, /usr/local/lib/wattline-healthcheck.py]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

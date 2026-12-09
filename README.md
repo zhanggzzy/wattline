@@ -36,7 +36,162 @@ For opt-in shared access, see [private team deployment](docs/team-deployment.md)
 
 Daily history maintenance runs at 03:00 in the configured archive_timezone (UTC by default). The [example configuration](config.example.json) can be copied and customized locally.
 
-### Reuse SSH connections for Linux polling
+## Deploy with Docker Compose
+
+Use a trusted Linux host running Docker Engine and the `docker compose` plugin.
+Wattline uses `network_mode: host` and listens only on `127.0.0.1` on the
+Docker host. There is no `ports:` mapping. Other processes on that host can
+reach the listener, and the container shares the host network. Run one
+Wattline instance per data directory.
+
+On macOS, Docker Desktop 4.34+ requires explicitly enabling host networking
+and does not support it with Enhanced Container Isolation. Docker Desktop
+ingress and file permissions have not been verified for this deployment. With
+other VM-backed engines, confirm where the Engine's loopback lives. If the
+macOS host cannot reach it, check from the Linux guest, or use the native
+installation. Do not add port forwarding or switch to a wildcard bind to make
+private server mode work. See [Docker host networking](https://docs.docker.com/engine/network/drivers/host/).
+
+### Start an empty instance
+
+From the repository root on Linux, check that `docker context show` selects
+the intended Docker host. Use an unused port on that host. The example uses
+8090. If needed, edit the JSON with `sudoedit` and substitute the new port in
+the checks below. These commands are for the first install only.
+
+~~~sh
+umask 077
+mkdir -p wattline-local
+sudo install -d -m 0700 -o 10001 -g 10001 wattline-local/config wattline-local/data
+sudo install -m 0600 -o 10001 -g 10001 docs/examples/config.compose.example.json wattline-local/config/config.json
+docker compose config -q
+docker compose build
+docker compose up -d --wait
+docker compose ps
+docker compose logs --tail=50 wattline
+curl --fail http://127.0.0.1:8090/api/snapshot
+sudo ss -ltn 'sport = :8090'
+~~~
+
+On the Docker host you should see `127.0.0.1:8090`, with no wildcard or
+non-loopback listener on that port. Open `http://127.0.0.1:8090/` on that host
+for the empty dashboard. The app runs as UID/GID `10001:10001`. The Engine
+must see that ownership on the mounted files. Keep `data_dir` at
+`/var/lib/wattline/data` in the JSON. `WATTLINE_CONFIG_DIR` and
+`WATTLINE_DATA_DIR` can select different existing host directories. Optional
+JSON-relative files, such as a local `viewer_password_file`, can live in
+the mounted configuration directory, which is read-only in the container.
+
+Use `docker compose restart wattline` after editing `config.json` and
+`docker compose logs -f wattline` to follow logs. Stop with
+`docker compose stop`. Use `docker compose down` to remove the container;
+the bind-mounted data and configuration directories remain. Use the same
+project name and the same Compose files on each command.
+
+### Private team access and SSH collection
+
+For team access, add `"server": {"host": "wattline.example.ts.net"}` to
+`config.json` using your exact Serve HTTPS hostname, without a scheme or port.
+Restart Wattline. Point private Tailscale Serve on the same Docker host at
+`http://127.0.0.1:8090` (or the configured port) in your deployment session.
+In this mode, a plain local `curl` is denied. Confirm `docker compose ps`
+reports healthy, verify the loopback bind, then test the HTTPS endpoint from
+admitted and denied Tailnet devices. Tailnet policy controls who can access
+the workbench. Anyone admitted can also edit it. Never publish the backend
+or enable Funnel. See [private team deployment](docs/team-deployment.md).
+
+SSH is optional until you add machines. On the Docker host, prepare a
+directory holding only the dedicated monitoring identity, SSH config and
+verified `known_hosts` entries. Keep the directory at mode `0700` and the
+files (including private keys) at mode `0600`. For example, prepare it with
+`sudo install -d -m 0700 -o 10001 -g 10001 wattline-local/ssh`, then use
+`sudo install -m 0600 -o 10001 -g 10001` to install each dedicated file.
+Do not mount a personal `.ssh`, the host home, or an agent socket. The target
+must authorize the monitoring public key for its monitoring account. Verify
+the server host key independently before adding it to `known_hosts`.
+
+~~~sshconfig
+Host monitor-node
+    HostName monitor-node.example.internal
+    User monitor
+    IdentityFile /home/wattline/.ssh/monitor_ed25519
+    IdentitiesOnly yes
+    UpdateHostKeys no
+~~~
+
+With that alias in `wattline-local/ssh/config`, recreate the service with
+the read-only override and inspect the alias without connecting:
+
+~~~sh
+docker compose -f compose.yaml -f compose.ssh.yaml up -d --wait
+docker compose -f compose.yaml -f compose.ssh.yaml exec -T wattline ssh -G monitor-node
+~~~
+
+Use both `-f` flags on subsequent commands if using the override.
+`WATTLINE_SSH_DIR` can select another dedicated host directory. Use container
+paths such as `/home/wattline/.ssh/monitor_ed25519` in SSH config, and make
+sure DNS and the SSH destination/port are reachable from the Docker host's
+network. The macOS CLI host's SSH aliases, network and keychain are not
+automatically available in a Linux guest. For optional Feishu bot dependencies,
+build with `WATTLINE_INSTALL_FEISHU=1 docker compose build` and follow the
+[Feishu guide](docs/feishu.md). Keep tokens/config out of the build context.
+
+### Back up, upgrade, and restore
+
+Stop the only writer before backing up. In the default layout below, the
+archive includes the complete `data` and `config` trees, including SQLite,
+any `-wal`/`-shm` sidecars, and `cold/` archives. Adapt the paths if you use
+custom bind sources. Keep the backup private and copy it somewhere safe.
+Back up any separately mounted SSH files and secrets in your protected
+credential store. Use the SSH override flags throughout if enabled.
+
+~~~sh
+umask 077
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+backup="wattline-local/backups/$stamp"
+mkdir -p "$backup"
+git rev-parse HEAD > "$backup/revision"
+old_image=$(docker compose images -q wattline)
+rollback_image="wattline-rollback:$stamp"
+docker image tag "$old_image" "$rollback_image"
+docker image save -o "$backup/image.tar" "$rollback_image"
+printf 'services:\n  wattline:\n    image: %s\n' "$rollback_image" > "$backup/rollback.yaml"
+docker compose stop
+sudo tar -C wattline-local -cpf "$backup/state.tar" config data
+sudo chmod 0600 "$backup/state.tar"
+sudo tar -tf "$backup/state.tar" >/dev/null
+~~~
+
+Only proceed once the image and state backups succeed. Update a clean
+deployment checkout to the reviewed revision (for example, `git pull --ff-only`
+on its deployment branch). Then run `docker compose config -q`,
+`docker compose build` and `docker compose up -d --wait`, and repeat the
+startup, data and access checks. If you built with Feishu support, set the
+same build argument on the upgrade. Do not point a fresh installation at a
+live instance's data directory. A self-managed Compose setup or a native
+instance is **not** automatically imported by this file.
+
+To roll back, use the `backup` path from before the upgrade. Stop Wattline,
+preserve the upgraded data outside the restored directories, restore the
+snapshot with numeric ownership, and start the saved image with the old
+Compose revision. Do not run an older binary against a database upgraded by
+the newer release.
+
+~~~sh
+docker compose stop
+sudo mv wattline-local/config "$backup/config.after-upgrade"
+sudo mv wattline-local/data "$backup/data.after-upgrade"
+sudo tar --numeric-owner -C wattline-local -xpf "$backup/state.tar"
+git switch --detach "$(cat "$backup/revision")"
+docker image load -i "$backup/image.tar"
+docker compose -f compose.yaml -f "$backup/rollback.yaml" up -d --wait --no-build
+~~~
+
+If SSH collection is enabled, include `-f compose.ssh.yaml` before the
+rollback override. Keep using the rollback override until deliberately
+switching back to an upgraded deployment.
+
+## Reuse SSH connections for Linux polling
 
 Wattline defaults to reusing OpenSSH connections for scheduled collection from
 Linux SSH machines without a Wattline fingerprint pin. Existing configurations

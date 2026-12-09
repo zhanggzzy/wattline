@@ -7,7 +7,9 @@ on the same host in front of the loopback listener. Do not expose the backend
 port through a container port publication, external proxy, or Tailscale Funnel.
 
 Use the [server example](examples/config.server.example.json) and optionally
-the [systemd example](examples/wattline.service). Set `server.host` to the exact
+the [systemd example](examples/wattline.service) for a native installation,
+or use the [Docker Compose installation](../README.md#deploy-with-docker-compose)
+on a host that supports host networking. Set `server.host` to the exact
 Serve HTTPS hostname and use Tailnet policy to grant the team access. Everyone
 admitted can read and change workbench settings, including SSH destinations.
 There are no additional Wattline accounts or roles. The backend verifies the

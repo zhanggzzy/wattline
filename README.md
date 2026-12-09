@@ -54,7 +54,38 @@ removes its local configuration and data. To revoke key access, remove the
 corresponding public key from the target account yourself. The managed public
 key is `data_dir/ssh/id_ed25519.pub`.
 
-The example configuration starts with an empty machine list. Machine settings and monitoring samples are stored under the configured data directory. Relative paths are resolved from the JSON configuration file. The service binds to loopback. An optional viewer_password_file enables HTTP Basic authentication for the dashboard and its API.
+The example configuration starts with an empty machine list. Machine settings and monitoring samples are stored under the configured data directory. Relative paths are resolved from the JSON configuration file.
+
+### Direct HTTP access
+
+Ordinary mode listens on `0.0.0.0:8090` by default. Open
+`http://<host-ip>:8090/` using the machine's IP address from any network that
+can reach that port. There is no need for nginx, Tailscale Serve, a certificate,
+or a Wattline account. All clients that can reach the port can read and edit
+unless Basic authentication is configured. Use the host's routing, firewall
+and any network access rules to decide who can reach it. This includes any
+routable public interfaces, not just your LAN or Tailnet.
+
+Set `"bind_host": "127.0.0.1"` before restarting an upgrade if the existing
+installation must stay local-only. You can also bind a specific local IP
+(IPv6 without brackets in JSON, with brackets in the URL). Set `port` to
+change the port. Use the IP literal or `localhost` in the URL. Arbitrary DNS
+names are rejected to protect against DNS rebinding. Browser writes must be
+same-origin. An optional `viewer_password_file` enables HTTP Basic
+authentication for the dashboard and API, but does not encrypt traffic.
+
+Archive analysis keeps a temporary workspace per browser session. The HTTP
+session cookie stays on that host and is not readable by JavaScript, but it
+cannot be marked Secure over plain HTTP. If the browser blocks or clears
+cookies, it cannot recover its temporary workspace. The same capacity limits
+apply in both modes (two workspaces per session, eight per process). Idle
+workspaces expire after 15 minutes. At capacity, HTTP can also reclaim the
+oldest idle workspace from the current session when opening another machine.
+Use the
+[private HTTPS mode](docs/team-deployment.md) for transport protection,
+especially if sending credentials over an untrusted network.
+
+### Registration and history settings
 
 The registration API and file configuration accept `target_os: "linux"` or
 `target_os: "windows"`. Omitted values default to Linux, including in older
@@ -63,7 +94,7 @@ registrations. A file-configured Windows SSH target uses its SMBIOS UUID in
 To roll back to a binary released before Windows support, use a consistent
 pre-upgrade data backup if Windows registrations were created.
 
-For opt-in shared access, see [private team deployment](docs/team-deployment.md) and
+For opt-in private HTTPS access, see [private team deployment](docs/team-deployment.md) and
 [optional Feishu notifications](docs/feishu.md).
 
 Daily history maintenance runs at 03:00 in the configured archive_timezone (UTC by default). The [example configuration](config.example.json) can be copied and customized locally.
@@ -71,16 +102,17 @@ Daily history maintenance runs at 03:00 in the configured archive_timezone (UTC 
 ## Deploy with Docker Compose
 
 Use a trusted Linux host running Docker Engine and the `docker compose` plugin.
-Wattline uses `network_mode: host` and listens only on `127.0.0.1` on the
-Docker host. There is no `ports:` mapping. Other processes on that host can
-reach the listener, and the container shares the host network. Run one
-Wattline instance per data directory.
+Wattline uses `network_mode: host` with no `ports:` mapping. In ordinary
+mode the default listener is reachable on the Docker host's routable IPv4
+interfaces, subject to network and firewall rules. Use `bind_host` to limit
+the interface, or configure private HTTPS mode to keep the backend on
+loopback. Run one Wattline instance per data directory.
 
 On macOS, Docker Desktop 4.34+ requires explicitly enabling host networking
 and does not support it with Enhanced Container Isolation. Docker Desktop
 ingress and file permissions have not been verified for this deployment. With
-other VM-backed engines, confirm where the Engine's loopback lives. If the
-macOS host cannot reach it, check from the Linux guest, or use the native
+other VM-backed engines, confirm which Linux guest network the Engine uses.
+If the macOS host cannot reach it, check from the Linux guest, or use the native
 installation. Do not add port forwarding or switch to a wildcard bind to make
 private server mode work. See [Docker host networking](https://docs.docker.com/engine/network/drivers/host/).
 
@@ -105,9 +137,12 @@ curl --noproxy '*' --fail http://127.0.0.1:8090/api/snapshot
 sudo ss -ltn 'sport = :8090'
 ~~~
 
-On the Docker host you should see `127.0.0.1:8090`, with no wildcard or
-non-loopback listener on that port. Open `http://127.0.0.1:8090/` on that host
-for the empty dashboard. The app runs as UID/GID `10001:10001`. The Engine
+On the Docker host you should see `0.0.0.0:8090` with the empty example.
+Open `http://127.0.0.1:8090/` on that host or
+`http://<docker-host-ip>:8090/` from an allowed client. If you set a specific
+bind, substitute that address in the curl and browser checks. The health
+probe follows the effective address and port, including in Basic and private
+HTTPS modes. The app runs as UID/GID `10001:10001`. The Engine
 must see that ownership on the mounted files. Keep `data_dir` at
 `/var/lib/wattline/data` in the JSON. `WATTLINE_CONFIG_DIR` and
 `WATTLINE_DATA_DIR` can select different existing host directories. Optional
@@ -122,8 +157,10 @@ project name and the same Compose files on each command.
 
 ### Private team access and SSH collection
 
-For team access, add `"server": {"host": "wattline.example.ts.net"}` to
+For private HTTPS, add `"server": {"host": "wattline.example.ts.net"}` to
 `config.json` using your exact Serve HTTPS hostname, without a scheme or port.
+Remove any non-loopback `bind_host` entry. Private HTTPS automatically binds
+to `127.0.0.1` and only accepts that value if it is explicitly set.
 Restart Wattline. Point private Tailscale Serve on the same Docker host at
 `http://127.0.0.1:8090` (or the configured port) in your deployment session.
 In this mode, a plain local `curl` is denied. Confirm `docker compose ps`

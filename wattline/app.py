@@ -13,9 +13,8 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .access import archive_client, authorize_server
+from .access import archive_client, authorize_direct, authorize_server
 from .allocations import AllocationBatch, AllocationConflict, AllocationReference, TaskNote
 from .collector import CollectionError
 from .config import (
@@ -72,8 +71,6 @@ def create_app(config, *, monitor=None):
             await service.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-    if config.server is None:
-        app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'], www_redirect=False)
     app.mount('/static', StaticFiles(directory=STATIC), name='static')
 
     @app.exception_handler(RequestValidationError)
@@ -91,23 +88,23 @@ def create_app(config, *, monitor=None):
 
     @app.middleware('http')
     async def access(request: Request, call_next):
-        accepted = password is None
-        if password is not None:
-            scheme, _, credential = request.headers.get('authorization', '').partition(' ')
-            if scheme.lower() == 'basic' and len(credential) <= 4096:
-                try:
-                    accepted = hmac.compare_digest(base64.b64decode(credential, validate=True), expected)
-                except (binascii.Error, ValueError):
-                    pass
         if config.server is not None:
             response = authorize_server(request, config.server)
-            if response is None:
-                response = await call_next(request)
-        elif accepted:
-            response = await call_next(request)
         else:
-            response = PlainTextResponse('监控访问需要认证', status_code=401,
-                headers={'WWW-Authenticate':'Basic realm="Wattline", charset="UTF-8"'})
+            response = authorize_direct(request)
+            if response is None and password is not None:
+                accepted = False
+                scheme, _, credential = request.headers.get('authorization', '').partition(' ')
+                if scheme.lower() == 'basic' and len(credential) <= 4096:
+                    try:
+                        accepted = hmac.compare_digest(base64.b64decode(credential, validate=True), expected)
+                    except (binascii.Error, ValueError):
+                        pass
+                if not accepted:
+                    response = PlainTextResponse('监控访问需要认证', status_code=401,
+                        headers={'WWW-Authenticate':'Basic realm="Wattline", charset="UTF-8"'})
+        if response is None:
+            response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'no-referrer'
@@ -477,8 +474,9 @@ def create_app(config, *, monitor=None):
     @app.get('/api/machines/{machine}/archive-analysis')
     async def archive_analysis(machine: MachineId, request: Request, response: Response, source: MachineId | None = None):
         try:
-            owner = archive_client(request, response) if config.server is not None else None
-            return service.archive_analysis(machine, start=request.method == 'POST', source=source, owner=owner)
+            owner = archive_client(request, response, private_https=config.server is not None)
+            return service.archive_analysis(machine, start=request.method == 'POST', source=source, owner=owner,
+                                            recycle_idle=config.server is None)
         except KeyError as error:
             raise HTTPException(404, 'archive_analysis_missing') from error
         except OSError as error:
@@ -493,7 +491,7 @@ def create_app(config, *, monitor=None):
         if start > end or metric not in HOST_METRICS:
             raise HTTPException(422, 'archive_analysis_invalid_range_or_metric')
         try:
-            owner = archive_client(request, response) if config.server is not None else None
+            owner = archive_client(request, response, private_https=config.server is not None)
             return await service.archive_analysis_series(machine, metric, start, end, source=source, scope=scope,
                                                          machine_view=view == 'machine', owner=owner)
         except KeyError as error:

@@ -11,7 +11,8 @@ def main():
     parser.add_argument('--config', required=True, help='监控服务 JSON 配置')
     args = parser.parse_args()
     config = Config.read(args.config)
-    uvicorn.run(create_app(config), host='127.0.0.1', port=config.port, workers=1, proxy_headers=False, access_log=False)
+    uvicorn.run(create_app(config), host=config.listen_host, port=config.port, workers=1,
+                proxy_headers=False, access_log=False)
 
 
 if __name__ == '__main__':

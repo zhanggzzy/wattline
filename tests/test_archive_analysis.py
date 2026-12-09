@@ -8,6 +8,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from wattline import service
+from wattline.access import HTTP_ARCHIVE_COOKIE
 from wattline.app import create_app
 from wattline.archive_analysis import ArchiveAnalysis
 from wattline.config import Config, Machine
@@ -55,11 +56,47 @@ async def analysis(tmp_path):
 async def start(monitor, client, machine='alpha'):
     url = f'/api/machines/{machine}/archive-analysis'
     assert (await client.post(url, json={})).status_code == 200
-    return monitor.archive_analyses[monitor.machines[machine].history_key]
+    return monitor.archive_analyses[(client.cookies[HTTP_ARCHIVE_COOKIE], monitor.machines[machine].history_key)]
 
 
 async def series(client, first='2026-03-08', last='2026-03-08', metric='cpu', url=ARCHIVE):
     return await client.get(url+'/series', params={'start':first, 'end':last, 'metric':metric})
+
+
+async def test_direct_http_sessions_have_separate_status_and_series(analysis):
+    monitor, client = analysis
+    alpha = monitor.config.machines[0]
+    tick(monitor.history, alpha.history_key, millis(8), 21)
+    app = create_app(monitor.config, monitor=monitor)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url=client.base_url) as other:
+        response = await client.post(ARCHIVE, json={})
+        assert response.status_code == 200
+        cookie = response.headers['set-cookie']
+        assert cookie.startswith(f'{HTTP_ARCHIVE_COOKIE}=') and 'HttpOnly' in cookie
+        assert 'Path=/' in cookie and 'SameSite=strict' in cookie
+        assert 'Secure' not in cookie and 'Domain=' not in cookie
+        first = await start(monitor, client)
+        await first.task
+        assert (await client.get(ARCHIVE)).json()['status'] == 'ready'
+        assert (await series(client)).json()['points'][0]['values'] == [21]
+        assert (await other.get(ARCHIVE)).status_code == 404
+        assert (await series(other)).status_code == 409
+
+        second = await start(monitor, other)
+        assert second is not first
+        assert other.cookies[HTTP_ARCHIVE_COOKIE] != client.cookies[HTTP_ARCHIVE_COOKIE]
+        await second.task
+        assert (await series(other)).json()['points'][0]['values'] == [21]
+
+        beta = await start(monitor, client, 'beta')
+        await beta.task
+        gamma = await start(monitor, client, 'gamma')
+        await gamma.task
+        assert (await client.get(ARCHIVE)).status_code == 404
+        assert (await series(other)).json()['points'][0]['values'] == [21]
+        assert (await client.get('/api/machines/gamma/archive-analysis')).status_code == 200
+        client.cookies.clear()
+        assert (await client.get('/api/machines/gamma/archive-analysis')).status_code == 404
 
 
 async def test_archive_progress_dates_and_machine_isolation(analysis, monkeypatch):
@@ -92,6 +129,7 @@ async def test_archive_progress_dates_and_machine_isolation(analysis, monkeypatc
         yield from read_rows(job, files, sources, progress)
 
     monkeypatch.setattr(ArchiveAnalysis, 'rows', held_rows)
+    gamma_url = '/api/machines/gamma/archive-analysis'
     assert (await client.get(ARCHIVE)).status_code == 404
     assert (await client.post(ARCHIVE, json={}, headers={'sec-fetch-site':'cross-site'})).status_code == 403
     assert (await client.post('/api/machines/unknown/archive-analysis', json={})).status_code == 404
@@ -107,6 +145,7 @@ async def test_archive_progress_dates_and_machine_isolation(analysis, monkeypatc
         beta_job = await start(monitor, client, 'beta')
         assert beta_job.progress == 0
         assert monitor.archive_lock.locked()
+        assert (await client.post(gamma_url, json={})).status_code == 503
     finally:
         release.set()
     await asyncio.gather(job.task, beta_job.task)
@@ -129,6 +168,8 @@ async def test_archive_progress_dates_and_machine_isolation(analysis, monkeypatc
     empty = await start(monitor, client, 'gamma')
     await empty.task
     assert empty.status == 'empty' and empty.progress == 100 and empty.workspace is None
+    assert (await client.get('/api/machines/beta/archive-analysis')).status_code == 404
+    assert beta_job.workspace is None and job.workspace is not None
     assert original == {path:path.read_bytes() for path in original}
 
 
@@ -185,8 +226,9 @@ async def test_cross_tier_buckets_and_archive_rotation(analysis):
     publish(history, at+301_000)
     assert (await series(client, metric='power')).json() == before
 
-    monitor.expire_archive_analysis(identity, job)
+    monitor.expire_archive_analysis((client.cookies[HTTP_ARCHIVE_COOKIE], identity), job)
     rebuilt = await start(monitor, client)
+    assert rebuilt is not job
     await rebuilt.task
     assert (await series(client, metric='power')).json() == before
     assert first_file.read_bytes() == original
@@ -237,6 +279,7 @@ async def test_expiry_removal_and_shutdown_release_workspaces(analysis, monkeypa
     target = publish(history, millis(9))
     original = target.read_bytes()
     job = await start(monitor, client)
+    owner = client.cookies[HTTP_ARCHIVE_COOKIE]
     await job.task
     db = job.workspace
 
@@ -252,8 +295,9 @@ async def test_expiry_removal_and_shutdown_release_workspaces(analysis, monkeypa
     request = asyncio.create_task(series(client))
     try:
         assert await asyncio.to_thread(entered.wait, 5)
-        monitor.expire_archive_analysis(alpha.history_key, job)
-        assert monitor.archive_analyses[alpha.history_key] is job
+        key = (owner, alpha.history_key)
+        monitor.expire_archive_analysis(key, job)
+        assert monitor.archive_analyses[key] is job
         assert job.workspace is db
         assert target.read_bytes() == original
         response = await client.request('DELETE', '/api/machines/alpha', json={'confirm':True})
@@ -274,7 +318,7 @@ async def test_expiry_removal_and_shutdown_release_workspaces(analysis, monkeypa
     assert (await series(client, url='/api/machines/beta/archive-analysis')).json()['points'][0]['values'] == [21]
     with monkeypatch.context() as timer:
         timer.setattr(service, 'ARCHIVE_ANALYSIS_IDLE_SECONDS', .05)
-        monitor.keep_archive_analysis(beta.history_key, expired)
+        monitor.keep_archive_analysis((owner, beta.history_key), expired)
     for _ in range(100):
         if expired.workspace is None:
             break

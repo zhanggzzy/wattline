@@ -1,16 +1,20 @@
 # Private team deployment
 
-Local loopback mode and optional Basic authentication are unchanged. For a
-shared workbench, run one Wattline process on a trusted host with a local
-persistent data directory. Put private [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
-on the same host in front of the loopback listener. Do not expose the backend
-port through a container port publication, external proxy, or Tailscale Funnel.
+This optional HTTPS mode is separate from [ordinary direct HTTP](../README.md#direct-http-access),
+which defaults to all IPv4 interfaces and supports optional Basic
+authentication. For private HTTPS, run one Wattline process on a trusted host
+with a local persistent data directory. Put private
+[Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on the
+same host in front of the loopback listener. Do not expose the backend port
+through a container port publication, external proxy, or Tailscale Funnel.
 
 Use the [server example](examples/config.server.example.json) and optionally
 the [systemd example](examples/wattline.service) for a native installation,
 or use the [Docker Compose installation](../README.md#deploy-with-docker-compose)
 on a host that supports host networking. Set `server.host` to the exact
-Serve HTTPS hostname and use Tailnet policy to grant the team access. Everyone
+Serve HTTPS hostname and use Tailnet policy to grant the team access.
+Private mode always binds to `127.0.0.1`. Omit `bind_host` or set it to that
+address. Do not combine this mode with `viewer_password_file`. Everyone
 admitted can read and change workbench settings, including SSH destinations.
 There are no additional Wattline accounts or roles. The backend verifies the
 loopback peer, exact authority, Serve HTTPS marker, and exact Origin on writes.

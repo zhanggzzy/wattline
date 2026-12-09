@@ -198,7 +198,8 @@ async def test_machine_history_and_cold_archive_keep_source_provenance(tmp_path)
                                                ('container',None,[99,88,0,76])]:
                 select = {'source':source_id} if source_id else {}
                 assert (await client.post(path,params=select,json={})).status_code == 200
-                await monitor.archive_analyses[monitor.archive_selection(host.id,source_id)].task
+                key = (client.cookies['wattline-archive'], monitor.archive_selection(host.id, source_id))
+                await monitor.archive_analyses[key].task
                 info = (await client.get(path,params=select)).json()
                 assert (info['first_date'], info['last_date']) == (days[0], days[-1])
                 for day in days:

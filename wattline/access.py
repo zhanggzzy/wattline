@@ -1,4 +1,5 @@
-"""Private Tailnet ingress. Processes on the backend host are trusted."""
+"""Direct HTTP and private Tailnet request boundaries."""
+from ipaddress import ip_address
 import re
 from secrets import token_urlsafe
 
@@ -12,7 +13,45 @@ class ServerAccess(BaseModel):
 
 
 ARCHIVE_COOKIE = '__Host-wattline-archive'
+HTTP_ARCHIVE_COOKIE = 'wattline-archive'
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
+HTTP_AUTHORITY = re.compile(r'(\[[0-9a-f:.]+\]|[a-z0-9.]+)(?::([0-9]{1,5}))?', re.ASCII | re.IGNORECASE)
+
+
+def direct_origin(authority):
+    match = HTTP_AUTHORITY.fullmatch(authority)
+    if not match:
+        return None
+    host, port = match.groups()
+    if port is not None:
+        port = int(port)
+        if not 1 <= port <= 65535:
+            return None
+    host = host.lower()
+    if host != 'localhost':
+        bracketed = host.startswith('[')
+        try:
+            ip = ip_address(host[1:-1] if bracketed else host)
+        except ValueError:
+            return None
+        if bracketed != (ip.version == 6) or ip.is_unspecified or ip.is_multicast:
+            return None
+        host = f'[{ip.compressed}]' if bracketed else str(ip)
+    return f'http://{host}' + (f':{port}' if port not in (None, 80) else '')
+
+
+def authorize_direct(request):
+    hosts = request.headers.getlist('host')
+    origin = direct_origin(hosts[0]) if len(hosts) == 1 else None
+    if origin is None:
+        return PlainTextResponse('Wattline access denied', status_code=400)
+    # Headerless API clients are allowed. Write routes also require JSON.
+    if request.method not in ('GET', 'HEAD', 'OPTIONS') and (
+        request.headers.getlist('origin') not in ([], [origin])
+        or request.headers.getlist('sec-fetch-site') not in ([], ['same-origin'])
+    ):
+        return PlainTextResponse('Wattline access denied', status_code=403)
+    return None
 
 
 def authorize_server(request, config):
@@ -34,9 +73,10 @@ def authorize_server(request, config):
     return None
 
 
-def archive_client(request, response):
-    token = request.cookies.get(ARCHIVE_COOKIE, '')
+def archive_client(request, response, *, private_https):
+    cookie = ARCHIVE_COOKIE if private_https else HTTP_ARCHIVE_COOKIE
+    token = request.cookies.get(cookie, '')
     if not TOKEN.fullmatch(token):
         token = token_urlsafe(32)
-        response.set_cookie(ARCHIVE_COOKIE, token, secure=True, httponly=True, samesite='strict')
+        response.set_cookie(cookie, token, secure=private_https, httponly=True, samesite='strict')
     return token

@@ -1,3 +1,4 @@
+from ipaddress import ip_address
 from pathlib import Path
 import os
 import stat
@@ -283,6 +284,7 @@ class Config(BaseModel):
 
     data_dir: Path
     machines: tuple[Machine, ...] = Field(default=(), max_length=128)
+    bind_host: str | None = None
     port: int = Field(default=8090, ge=1024, le=65535)
     archive_timezone: str = 'UTC'
     interval_seconds: float = Field(default=10, ge=1, le=300)
@@ -297,6 +299,25 @@ class Config(BaseModel):
     ssh_login_feeds: dict[MachineId, Path] = Field(default_factory=dict, max_length=128)
     ssh_login_window_seconds: int = Field(default=900, ge=60, le=3600)
     feishu: FeishuSettings = Field(default_factory=FeishuSettings)
+
+    @field_validator('bind_host')
+    @classmethod
+    def validate_bind_host(cls, value):
+        if value is not None:
+            try:
+                address = ip_address(value)
+            except ValueError:
+                raise ValueError('bind_host must be an IP literal') from None
+            if '%' in value or address.is_multicast or value == '255.255.255.255':
+                raise ValueError('bind_host must be a unicast or wildcard IP without a zone identifier')
+            return address.compressed
+        return None
+
+    @property
+    def listen_host(self):
+        if self.server is not None:
+            return '127.0.0.1'
+        return self.bind_host or '0.0.0.0'
 
     @field_validator('archive_timezone')
     @classmethod
@@ -313,6 +334,8 @@ class Config(BaseModel):
 
     @model_validator(mode='after')
     def validate_monitor(self):
+        if self.server is not None and self.bind_host not in (None, '127.0.0.1'):
+            raise ValueError('Private Tailnet server mode requires IPv4 loopback (127.0.0.1)')
         if self.server is not None and self.viewer_password_file is not None:
             raise ValueError('Local Basic authentication cannot be combined with private Tailnet server mode')
         if len({m.id for m in self.machines}) != len(self.machines):

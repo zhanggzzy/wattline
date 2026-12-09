@@ -930,18 +930,30 @@ class Monitor:
         sources = self.history_selection(machine, source)
         return self.history_sources(sources) if len(sources) > 1 else sources[0].history_key
 
-    def archive_analysis(self, machine, *, start=False, source=None, owner=None):
+    def reserve_archive_workspace(self, owner, recycle_idle):
+        owned = [(key, job) for key, job in self.archive_analyses.items()
+                 if isinstance(key, tuple) and key[0] == owner]
+        if len(owned) < 2 and len(self.archive_analyses) < 8:
+            return
+        if recycle_idle:
+            # Expiry is refreshed on reuse, so the earliest deadline is the least recently used.
+            idle = [(key, job) for key, job in owned
+                    if job.expiry is not None and job.status != 'preparing' and not job.read_lock.locked()]
+            if idle:
+                key, _ = min(idle, key=lambda item: item[1].expiry.when())
+                self.discard_archive_analysis(key)
+                return
+        raise OSError('Too many archive workspaces')
+
+    def archive_analysis(self, machine, *, start=False, source=None, owner=None, recycle_idle=False):
         identity = self.archive_selection(machine, source)
         if not self.registry_loaded:
             raise OSError('指标库暂不可读')
         key = (owner, identity) if owner is not None else identity
         job = self.archive_analyses.get(key)
         if start and (job is None or job.status in ('empty','failed')):
-            if owner is not None and job is None and (
-                sum(isinstance(other, tuple) and other[0] == owner for other in self.archive_analyses) >= 2
-                or len(self.archive_analyses) >= 8
-            ):
-                raise OSError('Too many archive workspaces')
+            if owner is not None and job is None:
+                self.reserve_archive_workspace(owner, recycle_idle)
             self.discard_archive_analysis(key)
             job = self.archive_analyses[key] = ArchiveAnalysis()
             job.task = asyncio.create_task(self.prepare_archive_analysis(identity, key, job))

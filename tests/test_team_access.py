@@ -45,7 +45,10 @@ def test_private_server_admits_equal_browser_clients_but_isolates_archive(tmp_pa
         assert TestClient(app, base_url=ORIGIN, headers=headers).get('/').status_code == 403
         archive = '/api/machines/node/archive-analysis'
         response = first.post(archive, headers={'origin': ORIGIN}, json={})
-        assert response.status_code == 200 and 'HttpOnly' in response.headers['set-cookie']
+        cookie = response.headers['set-cookie']
+        assert response.status_code == 200 and cookie.startswith('__Host-wattline-archive=')
+        assert all(value in cookie for value in ('HttpOnly', 'Secure', 'Path=/', 'SameSite=strict'))
+        assert 'Domain=' not in cookie
         assert first.get(archive).status_code == 200
         assert second.get(archive).status_code == 404
 

@@ -8,4 +8,4 @@
 ## 2. Verification and handoff
 
 - [x] 2.1 Run the regression suite, browser checks, and isolated Linux OpenSSH fixture including an RSA/SHA-2 login from a key registered through the API. Record commands, outcomes, strict results and limits in `verification.md`.
-- [ ] 2.2 Independent review of the exact candidate and its evidence.
+- [x] 2.2 Independent review of the exact candidate and its evidence. AN-385 approved; see review.md.

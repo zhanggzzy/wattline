@@ -69,7 +69,7 @@ docker compose build
 docker compose up -d --wait
 docker compose ps
 docker compose logs --tail=50 wattline
-curl --fail http://127.0.0.1:8090/api/snapshot
+curl --noproxy '*' --fail http://127.0.0.1:8090/api/snapshot
 sudo ss -ltn 'sport = :8090'
 ~~~
 

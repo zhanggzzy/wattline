@@ -8,7 +8,7 @@
 ## 2. Integration and review
 
 - [x] 2.1 Verify isolated startup, loopback-only access, the unchanged private request guards, persistence and cleanup. Run repository tests and strict/diff checks, and record evidence and limits in `verification.md`.
-- [ ] 2.2 Independently review the exact candidate and verification evidence in AN-351. Keep this open until that reviewer has completed and recorded the outcome.
+- [x] 2.2 Independently review the exact candidate and verification evidence in AN-351. Reviewer-DeepSeek passed candidate `6385d213887cab1eb6c75af9df7ca522e7660d89`.
 
 ## Workflow follow-up
 

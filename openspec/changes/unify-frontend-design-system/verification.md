@@ -79,6 +79,26 @@ Full post-rework verification (all exit code `0`):
 | Planning browser smoke | `.venv/bin/python tools/planning_browser_smoke.py` | `0` | `PASS` (including `850px` 100% track & 200% root text-scale auto-card switch, localized eyebrows, blurred-focus `forced-colors: active` `.seg` pool switcher, `390px`/`320px` `>= 44×44px` dock/pool buttons, and `1440px` `pointer: coarse` `>= 44×44px` `.alloc-detach` & dock buttons) |
 | Diff hygiene & `AGENTS.md` | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean |
 
+## Second-Round Review Rework (Task 4.5)
+
+Addressed all findings from Reviewer-Codex's second-round review of `f7ddec5`:
+1. **`forced-colors: active` keyboard `:focus-visible` separation (`monitor.css`)**: stopped overriding `outline` on unfocused `.control[aria-pressed="true"]`, `.seg button[aria-pressed="true"]`, `.workspace-tabs button[aria-selected="true"]`, and `.alert-row-selected [aria-current="true"]` (using `2px solid Highlight` borders + row borders instead, while keeping `#trend-layout-split` `outline: 1px solid Highlight` for existing `browser_smoke.py` compatibility), and added an explicit `:focus-visible` outer ring (`outline: 3px solid CanvasText; outline-offset: 3px;`) inside `@media (forced-colors: active)`. Keyboard Tab focus entering selected controls now renders a clearly distinct outer focus ring while retaining the inner `2px` selection border.
+2. **Coarse-pointer touch targets under canvas zoom-out (`allocation.js`, `monitor.css`)**: computed `--stage-touch-scale` (`Math.ceil((1 / Math.max(0.4, allocation.zoom)) * 1000) / 1000` when `zoom < 1`) in `positionAllocation()` and scaled coarse-pointer stage interactive targets (`.alloc-detach`, `.alloc-select`, `.alloc-machine-label`) by `calc(var(--touch-target) * var(--stage-touch-scale, 1))`, maintaining strictly `>= 44×44 CSS px` rendered touch targets across 100%, 90% (one zoom-out click), and 60% (minimum zoom). Documented zoom-compensation boundaries and unscaled `>= 44px` equivalents in `docs/frontend-design-system.md`.
+3. **Intermittent `planning_browser_smoke.py` Escape-close DOM teardown race (`allocation.js`, `tools/planning_browser_smoke.py`)**: root-caused the intermittent `None` `bounding_box()` at `tools/planning_browser_smoke.py:158` to `openAllocationEditor()`'s queued native `<dialog>` `close` handler unconditionally calling `paintAllocation(true)` and wiping `#allocation-stage.innerHTML` even when the dialog was cancelled via `Escape` with no edits. Guarded `paintAllocation(true)` behind `if (submitted)` and preserved direct `anchor.focus()` when connected, plus added explicit hidden/visible checks in `planning_browser_smoke.py`.
+
+Full post-rework verification (all exit code `0`):
+
+| Check | Command | Exit Code | Key Output |
+| --- | --- | --- | --- |
+| OpenSpec strict & apply progress | `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 validate unify-frontend-design-system --strict` & `instructions apply --change unify-frontend-design-system --json` | `0` | `Change 'unify-frontend-design-system' is valid`; `10/12` tasks complete (`5.1`, `5.2` unchecked) |
+| Official skills SHA-256 | `openspec/skills-lock.json` verification script | `0` | `6 official skills: SHA-256 PASS` |
+| JS syntax & i18n | `for f in wattline/static/*.js; do node --check "$f"; done` & `node tools/test_i18n.cjs` | `0` | All 7 static JS files PASS; `616 message keys` PASS |
+| Unit & backend tests | `.venv/bin/python -m pytest -q` | `0` | `155 passed, 2 skipped, 1 warning` |
+| Core browser smoke | `.venv/bin/python tools/browser_smoke.py` | `0` | Chromium `159.0.8154.6`, `PASS`, `page_errors: []` |
+| Resource browser smoke | `.venv/bin/python tools/resource_browser_smoke.py` | `0` | `PASS` (verified forced-colors Alert Center blurred selected vs unselected AND Tab `:focus-visible` outer `3px` ring with `3px` offset) |
+| Planning browser smoke (5 consecutive runs) | `for i in 1 2 3 4 5; do .venv/bin/python tools/planning_browser_smoke.py \|\| exit 1; done` | `0` | `5/5 PASS` (verified forced-colors blurred vs Tab `:focus-visible` on `#allocation-pool-people`, strict `>= 44×44px` coarse-pointer `.alloc-detach` at 100%, 90%, and 60% zoom, zero flakes) |
+| Diff hygiene & `AGENTS.md` | `git diff --check`, `git diff --cached --check`, `git show :AGENTS.md` | `0` | Clean |
+
 ## Uncovered Scope & Limitations
 
 - **Self-verification only**: Independent review (`tasks.md` 5.1) and spec sync / archive / `main` integration by Mika (`tasks.md` 5.2) are not yet completed and remain unchecked.

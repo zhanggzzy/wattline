@@ -131,12 +131,19 @@ def check_canvas(browser):
                 assert pressed_bg != unpressed_bg, (pressed_bg, unpressed_bg)
                 page.emulate_media(forced_colors='active')
                 page.evaluate('document.activeElement?.blur()')
-                pool_active_fc = page.locator('#allocation-pool-people').evaluate(
-                    'el => ({outline: getComputedStyle(el).outlineStyle, borderWidth: getComputedStyle(el).borderTopWidth})')
+                pool_active = page.locator('#allocation-pool-people')
+                pool_active_fc = pool_active.evaluate(
+                    'el => { const cs = getComputedStyle(el); return {focusVisible: el.matches(":focus-visible"), outline: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth}; }')
                 pool_inactive_fc = page.locator('#allocation-pool-tasks').evaluate(
-                    'el => ({outline: getComputedStyle(el).outlineStyle, borderWidth: getComputedStyle(el).borderTopWidth})')
-                assert pool_active_fc['outline'] == 'solid' and pool_active_fc['borderWidth'] == '2px', pool_active_fc
+                    'el => { const cs = getComputedStyle(el); return {outline: cs.outlineStyle, borderWidth: cs.borderTopWidth}; }')
+                assert not pool_active_fc['focusVisible'] and pool_active_fc['outline'] == 'none' and pool_active_fc['border'] == 'solid' and pool_active_fc['borderWidth'] == '2px', pool_active_fc
                 assert pool_inactive_fc['outline'] == 'none' and pool_inactive_fc['borderWidth'] == '0px', pool_inactive_fc
+                page.locator('#allocation-dock [data-workspace-manage]').focus()
+                page.keyboard.press('Tab')
+                expect(pool_active).to_be_focused()
+                pool_focused_fc = pool_active.evaluate(
+                    'el => { const cs = getComputedStyle(el); return {focusVisible: el.matches(":focus-visible"), outline: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth}; }')
+                assert pool_focused_fc['focusVisible'] and pool_focused_fc['border'] == 'solid' and pool_focused_fc['borderWidth'] == '2px' and pool_focused_fc['outline'] == 'solid' and pool_focused_fc['outlineWidth'] == '3px' and pool_focused_fc['outlineOffset'] == '3px', pool_focused_fc
                 page.emulate_media(forced_colors='none')
                 item = page.locator('#allocation-stage [data-canvas-item="machine:fixture"]')
                 item.focus()
@@ -151,9 +158,11 @@ def check_canvas(browser):
                 expect(page.locator('#allocation-edit-dialog')).to_have_attribute('aria-labelledby','allocation-edit-dialog-title')
                 expect(page.locator('#allocation-edit-dialog-title')).to_be_visible()
                 page.keyboard.press('Escape')
+                expect(page.locator('#allocation-edit-dialog')).to_be_hidden()
                 expect(item).to_be_focused()
                 page.keyboard.press('Escape')
                 expect(item).to_have_attribute('aria-pressed','false')
+                expect(item).to_be_visible()
                 stage = page.locator('#allocation-stage').bounding_box()
                 loc = item.bounding_box()
                 x,y = loc['x']+loc['width']/2,loc['y']+loc['height']/2
@@ -233,8 +242,18 @@ def check_canvas(browser):
                 touch_page.locator('[data-workspace-allocate]').click()
                 touch_page.wait_for_function('allocation.tasks.length === 1')
                 expect(touch_page.locator('#allocation-stage .alloc-tag .alloc-detach').first).to_be_visible()
-                coarse_detach = touch_page.locator('#allocation-stage .alloc-tag .alloc-detach').first.bounding_box()
+                detach_btn = touch_page.locator('#allocation-stage .alloc-tag .alloc-detach').first
+                coarse_detach = detach_btn.bounding_box()
                 assert coarse_detach['width'] >= 44 and coarse_detach['height'] >= 44, coarse_detach
+                # Verify zoomed-out stage keeps >= 44px rendered touch targets at 90% and min zoom (60%).
+                touch_page.locator('#allocation-out').click()
+                zoom90_detach = detach_btn.bounding_box()
+                assert zoom90_detach['width'] >= 44 and zoom90_detach['height'] >= 44, zoom90_detach
+                for _ in range(3):
+                    touch_page.locator('#allocation-out').click()
+                zoom60_detach = detach_btn.bounding_box()
+                assert zoom60_detach['width'] >= 44 and zoom60_detach['height'] >= 44, zoom60_detach
+                touch_page.locator('#allocation-reset-zoom').click()
                 for selector in ('#allocation-refresh', '#allocation-dock .allocation-actions .control:visible', '.alloc-pool-items .control:visible'):
                     boxes = [el.bounding_box() for el in touch_page.locator(selector).all()]
                     assert boxes and all(box['height'] >= 44 for box in boxes), (selector, boxes)

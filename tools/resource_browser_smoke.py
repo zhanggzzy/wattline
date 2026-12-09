@@ -347,12 +347,22 @@ def check_resources(browser):
             expect(page.locator('#alert-rows .alert-row-selected [aria-current="true"]')).to_have_count(1)
             page.emulate_media(forced_colors='active')
             page.evaluate('document.activeElement?.blur()')
-            selected_fc = page.locator('#alert-rows .alert-row-selected [aria-current="true"]').evaluate(
-                'el => { const cs = getComputedStyle(el); const td = getComputedStyle(el.closest("tr").querySelector("td")); return {outline: cs.outlineStyle, border: cs.borderTopStyle, rowStartWidth: td.borderLeftWidth, rowStartStyle: td.borderLeftStyle}; }')
+            selected_btn = page.locator('#alert-rows .alert-row-selected [aria-current="true"]')
+            selected_fc = selected_btn.evaluate(
+                'el => { const cs = getComputedStyle(el); const td = getComputedStyle(el.closest("tr").querySelector("td")); return {focusVisible: el.matches(":focus-visible"), outline: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth, rowStartWidth: td.borderLeftWidth, rowStartStyle: td.borderLeftStyle}; }')
             unselected_fc = page.locator('#alert-rows tbody tr:not(.alert-row-selected) .row-open').first.evaluate(
-                'el => { const cs = getComputedStyle(el); const td = getComputedStyle(el.closest("tr").querySelector("td")); return {outline: cs.outlineStyle, border: cs.borderTopStyle, rowStartWidth: td.borderLeftWidth}; }')
-            assert selected_fc['outline'] == 'solid' and selected_fc['rowStartStyle'] == 'solid' and selected_fc['rowStartWidth'] == '4px', selected_fc
-            assert unselected_fc['outline'] == 'none' and unselected_fc['rowStartWidth'] != '4px', unselected_fc
+                'el => { const cs = getComputedStyle(el); const td = getComputedStyle(el.closest("tr").querySelector("td")); return {outline: cs.outlineStyle, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth, rowStartWidth: td.borderLeftWidth}; }')
+            assert not selected_fc['focusVisible'] and selected_fc['outline'] == 'none' and selected_fc['border'] == 'solid' and selected_fc['borderWidth'] == '2px' and selected_fc['rowStartStyle'] == 'solid' and selected_fc['rowStartWidth'] == '4px', selected_fc
+            assert unselected_fc['outline'] == 'none' and unselected_fc['borderWidth'] == '0px' and unselected_fc['rowStartWidth'] != '4px', unselected_fc
+            page.locator('#alert-search').focus()
+            for _ in range(6):
+                page.keyboard.press('Tab')
+                if selected_btn.evaluate('el => el === document.activeElement'):
+                    break
+            expect(selected_btn).to_be_focused()
+            focused_fc = selected_btn.evaluate(
+                'el => { const cs = getComputedStyle(el); return {focusVisible: el.matches(":focus-visible"), outline: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineOffset: cs.outlineOffset, border: cs.borderTopStyle, borderWidth: cs.borderTopWidth}; }')
+            assert focused_fc['focusVisible'] and focused_fc['border'] == 'solid' and focused_fc['borderWidth'] == '2px' and focused_fc['outline'] == 'solid' and focused_fc['outlineWidth'] == '3px' and focused_fc['outlineOffset'] == '3px', focused_fc
             page.emulate_media(forced_colors='none')
             page.locator('#alert-detail [data-host]').click()
             expect(page.locator('#page-heading')).to_contain_text('Synthetic NAS')

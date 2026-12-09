@@ -106,13 +106,13 @@
   - 弹窗打开期间保持原生 Escape 关闭、安全取消默认与调用按钮焦点返回；弹窗自身在 320px 视口下不得横向溢出。
 - **点击目标尺寸**：
   - 常规桌面控件 `40px` 高，紧凑次级按钮（如标签移除）在细指针桌面下至少 `24×24 CSS px`（WCAG 2.5.8）。
-  - `@media (pointer: coarse)` 与窄屏移动端（含分配画布 `<= 959px`）的所有可见按钮、分段项与标签移除按钮均须至少 `44×44 CSS px`（WCAG 2.5.5）；桌面紧凑变体（如 `.allocation-dock .allocation-actions .control`、`.alloc-pool-items .control`、`.alloc-tag .alloc-detach`）的选择器权重不得高于窄屏和粗指针规则。
+  - `@media (pointer: coarse)` 与窄屏移动端（含分配画布 `<= 959px`）的所有可见按钮、分段项与标签移除按钮均须至少 `44×44 CSS px`（WCAG 2.5.5）；桌面紧凑变体（如 `.allocation-dock .allocation-actions .control`、`.alloc-pool-items .control`、`.alloc-tag .alloc-detach`）的选择器权重不得高于窄屏和粗指针规则。分配画布缩放（`#allocation-stage` `transform: scale()`）通过 `--stage-touch-scale` 在交互缩放范围（`>= 0.4`，覆盖 `60%–140%` 缩放按钮）内补偿粗指针触控尺寸，同时“100%”重置与右侧/编辑弹窗始终提供未缩放的 `>= 44px` 等效操作。
 
 ## 7. 无障碍偏好与已验证契约（不可破坏）
 
 新增样式或组件时，必须同步检查以下三类系统偏好（集中在 `@layer utilities`）：
 
-1. **`@media (forced-colors: active)`**：为新卡片、状态徽章、激活态控件（`.control[aria-pressed="true"]`、`.seg button[aria-pressed="true"]`）、当前选中列表行（`.alert-row-selected` 与 `[aria-current="true"]`）、分区框线和图形连线显式补充 `CanvasText` / `Highlight` 边框或轮廓，确保**焦点移出后**选中态依然清晰可辨，不能只依赖浅色背景或阴影区分层级。
+1. **`@media (forced-colors: active)`**：为新卡片、状态徽章、激活态控件（`.control[aria-pressed="true"]`、`.seg button[aria-pressed="true"]`）、当前选中列表行（`.alert-row-selected` 与 `[aria-current="true"]`）、分区框线和图形连线显式补充 `CanvasText` / `Highlight` 边框或轮廓，确保**焦点移出后**选中态依然清晰可辨，且**键盘 Tab 聚焦进入选中项时** `:focus-visible` 外侧焦点环（`3px solid CanvasText`、`outline-offset: 3px`）不被选中样式覆盖，始终与失焦选中态视觉可分。
 2. **`@media (prefers-contrast: more)`**：依赖高对比 `:root` 边框、次要文字和滚动条令牌，并去除装饰性阴影。
 3. **`@media (prefers-reduced-motion: reduce)`**：不要通过 JS 绕过全局禁用过渡/动画的规则。
 

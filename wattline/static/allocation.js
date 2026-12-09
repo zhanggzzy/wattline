@@ -172,6 +172,8 @@ function canvasMove(key, x, y, original, resize=false) {
 function positionAllocation() {
   const stage = byId('allocation-stage');
   if (!stage) return;
+  const touchScale = allocation.zoom < 1 ? Math.ceil((1 / Math.max(0.4, allocation.zoom)) * 1000) / 1000 : 1;
+  stage.style.setProperty('--stage-touch-scale', touchScale.toFixed(3));
   stage.style.transform = `translate(${allocation.pan.x}px,${allocation.pan.y}px) scale(${allocation.zoom})`;
   for (const element of stage.querySelectorAll('[data-canvas-box]')) {
     const box = allocation.coords[element.dataset.canvasBox];
@@ -479,9 +481,11 @@ function openAllocationEditor(id,anchor) {
   };
   form.elements.shared.addEventListener('change',sync);
   sync();
+  let submitted = false;
   dialog.addEventListener('close', () => {
-    paintAllocation(true);
-    if (anchor?.id && byId(anchor.id)) byId(anchor.id).focus();
+    if (submitted) paintAllocation(true);
+    if (anchor?.isConnected) anchor.focus();
+    else if (anchor?.id && byId(anchor.id)) byId(anchor.id).focus();
     else if (anchor?.dataset.allocationEdit) {
       byId('allocation-mobile')?.querySelector(`[data-allocation-edit="${CSS.escape(id)}"]`)?.focus();
     } else {
@@ -495,6 +499,7 @@ function openAllocationEditor(id,anchor) {
     const fields = new FormData(event.currentTarget);
     changeAllocation(id,{room_id:fields.get('room_id') || null, cluster_ids:fields.getAll('cluster_ids'),
       person_ids:fields.getAll('person_ids').map(Number),shared:fields.has('shared'),task_ids:fields.getAll('task_ids')},false);
+    submitted = true;
     dialog.close();
   });
 }

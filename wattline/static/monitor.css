@@ -4215,15 +4215,18 @@
     .control,
     .allocation-dock .allocation-actions .control,
     .alloc-pool-items .control,
-    .allocation-frame .alloc-select,
-    .alloc-machine-label,
     .seg button {
       min-block-size: var(--touch-target);
     }
 
-    .alloc-tag .alloc-detach {
-      min-block-size: var(--touch-target);
-      min-inline-size: var(--touch-target);
+    .allocation-stage .allocation-frame .alloc-select,
+    .allocation-stage .alloc-machine-label {
+      min-block-size: calc(var(--touch-target) * var(--stage-touch-scale, 1));
+    }
+
+    .allocation-stage .alloc-tag .alloc-detach {
+      min-block-size: calc(var(--touch-target) * var(--stage-touch-scale, 1));
+      min-inline-size: calc(var(--touch-target) * var(--stage-touch-scale, 1));
     }
   }
 }
@@ -4342,13 +4345,15 @@
     }
 
     .group-trend-toolbar button[aria-pressed="true"],
-    .group-trend-legend button[aria-pressed="true"],
+    .group-trend-legend button[aria-pressed="true"] {
+      border-color: Highlight;
+      outline: 1px solid Highlight;
+    }
+
     .control[aria-pressed="true"],
     .seg button[aria-pressed="true"],
     .workspace-tabs button[aria-selected="true"] {
       border: 2px solid Highlight;
-      outline: 2px solid Highlight;
-      outline-offset: -2px;
     }
 
     .alert-row-selected td {
@@ -4365,10 +4370,24 @@
     }
 
     .alert-row-selected [aria-current="true"] {
-      border: 1px solid Highlight;
-      outline: 2px solid Highlight;
-      outline-offset: 2px;
+      border: 2px solid Highlight;
       border-radius: var(--radius-xs);
+      padding: 2px 6px;
+    }
+
+    :focus-visible {
+      outline: 3px solid Highlight;
+      outline-offset: 2px;
+    }
+
+    .group-trend-toolbar button[aria-pressed="true"]:focus-visible,
+    .group-trend-legend button[aria-pressed="true"]:focus-visible,
+    .control[aria-pressed="true"]:focus-visible,
+    .seg button[aria-pressed="true"]:focus-visible,
+    .workspace-tabs button[aria-selected="true"]:focus-visible,
+    .alert-row-selected [aria-current="true"]:focus-visible {
+      outline: 3px solid CanvasText;
+      outline-offset: 3px;
     }
 
     .group-trend-surface:focus-visible {

@@ -16,4 +16,4 @@
 ## 4. Handoff
 
 - [x] 4.1 Run full pytest, JS and diff checks and pinned OpenSpec strict, recording actual results in the change.
-- [ ] 4.2 Independently review exact candidate in AN-383. Implementation handoff keeps this unchecked.
+- [x] 4.2 Independently review exact candidate in AN-383. Reviewer-DeepSeek approved; see review.md.

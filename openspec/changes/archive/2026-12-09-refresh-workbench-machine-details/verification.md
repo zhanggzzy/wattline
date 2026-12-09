@@ -96,3 +96,14 @@
 | `git diff --check` 和 `git diff --cached --check` | 均无输出。提交前后核对索引 `git show :AGENTS.md` 仅含仓库通用约定，保留工作树注入块。 |
 | `.venv/bin/wattline --version` | `Wattline 0.2.0`。 |
 | `.venv/bin/python -c 'import ast; from pathlib import Path; p=Path("wattline/host_probe.py"); ast.parse(p.read_text(), filename=str(p), feature_version=(3,8)); print("Probe parses with Python 3.8 grammar under Python 3.11")'` | `Probe parses with Python 3.8 grammar under Python 3.11`。 |
+
+## AN-377 独立复审与整合
+
+- 2026-12-09（Asia/Shanghai）。AN-378 初审结论为需修改。AN-381 的 Reviewer-DeepSeek（DeepSeek 4.1 Flash，`deepseek/deepseek-flash`）独立复审结论为**通过**，报告 `review-AN-381.md` 附于 Multica AN-381。审查为只读，未修改实现。
+- 原始基线 `c2b7c7f3268a038300bd1b89789bc7c07d3d07ca`，复审核验 `91422e6a6a88e5f29238aa1cb2e2a3d1bd8540fe`，返工基线 `f54ca0fd3549802360aa5bdfdc801251bc90ea11`。`git diff c2b7c7f..91422e6` 为最终产品改动。后续整合仅变更 OpenSpec 规范及归档记录。
+- 复审独立测量 DOM Range 文字边界，两种标签在 1440/1024px 偏差均为 0.00 CSS px。200% 字号的长标签逐行偏差最大 0.008 CSS px，粗指针多档缩放的剥离目标至少 44 CSS px。兼容性验证确认，读取不到网络命名空间只让网络结果变为未知，其他采集不受影响。
+- 复审复跑 pytest（195 passed）、三套合成 Chromium、JS 检查、i18n（634 keys）、OpenSpec strict 及 Git diff 检查均通过。Python 3.8 为语法及缺失 API 的合成验证，未实际运行 3.8。未覆盖真实主机/SSH、Docker 升级、Firefox、Safari 或真实触屏。
+- 同步六份主规范（新建 2 份），共新增 7 条、更新 3 条需求。同步时修正了资源管理旧场景仍要求人员页签的矛盾，保留其场景标识以满足 1.14.2 场景保留检查，仅调整条件和预期，未改变已审查的产品行为。主规范全部 21 项 validate 通过，六份受影响主规范逐个 strict 通过，修订后的 change strict 通过。核对 CLI 任务计数为 9/9。
+- 归档使用 `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 archive refresh-workbench-machine-details --yes --skip-specs`（退出码 0）。`--skip-specs` 只避免重复同步。确认 change 不再活动、`.openspec.yaml` 随归档保留，归档中的六份 delta 与主规范匹配。
+- Mika 整合复跑（不是独立审查）：`.venv/bin/python -m pytest -q` 为 195 passed、1 条既有弃用提示；全部 static JS 的 `node --check`、`node tools/test_i18n.cjs`（634 keys）、`.venv/bin/wattline --version`（0.2.0）通过。依次运行 `.venv/bin/python tools/browser_smoke.py`、`.venv/bin/python tools/resource_browser_smoke.py`、`.venv/bin/python tools/planning_browser_smoke.py`，三套均为 PASS，链式执行退出码 0；画布复测的水平偏移仍全为 0px。工作区与暂存 diff 检查通过，AGENTS.md 的工作树注入及索引均未改动。
+- 整合提交只包含主规范和归档，不更改复审通过的代码。整合前以 `git ls-remote --exit-code origin refs/heads/main` 核对远端仍为上述原始基线。最终远端 SHA 留在 AN-377 用户交付评论，无实例部署或 Release。

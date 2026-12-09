@@ -138,6 +138,15 @@ The dashboard SHALL let the operator add, rename, and delete people in a shared 
 - **WHEN** the operator removes a person who has no associations
 - **THEN** the person disappears from the directory and from machine selection options
 
+#### Scenario: Enter the directory directly
+- **WHEN** an operator selects People in primary navigation or visits its direct route
+- **THEN** a standalone list and its existing editing actions are available
+
+#### Scenario: Close the directory editor
+- **WHEN** the operator closes the editor after a successful mutation
+- **THEN** the underlying list and active assignment views reflect the mutation without a full page reload
+- **AND** closing or cancelling with only unsubmitted edits leaves the underlying list unchanged
+
 ### Requirement: Upgrade single-person registration
 
 Upgrade SHALL import each non-empty saved `assigned_user` into the directory and associate it with its original machine identity. Exact normalized names SHALL share one directory record. Import SHALL be atomic and repeated startups SHALL neither duplicate entries nor restore cleared associations. Older rows without a value SHALL load with an empty assignment list.
@@ -268,3 +277,11 @@ The removal confirmation for a managed SSH source SHALL state that the target ke
 #### Scenario: Remove and re-enroll a managed source
 - **WHEN** a managed source is removed and later enrolled again without an identity change
 - **THEN** only its local monitoring and data were removed, and the enrollment can reuse the same authorized public key and trusted host key
+
+### Requirement: Optional registered machine description
+
+Machine registration and configuration SHALL allow an optional single-line machine description to serve as a fallback when the sampled system model is unavailable. Existing registrations SHALL work without it.
+
+#### Scenario: No readable model
+- **WHEN** the device has a saved description but no readable model
+- **THEN** the detail shows that description as registered information without requesting administrative access

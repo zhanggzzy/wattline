@@ -17,7 +17,7 @@
 
 ## 5. Integrated verification
 - [x] 5.1 Run pytest, JS syntax/i18n and all README synthetic browser checks, strict OpenSpec and diff checks. Preserve the ten-item evidence map in [verification.md](verification.md) and append AN-382 results, before/after offsets, rework diff baseline and limitations.
-- [ ] 5.2 Obtain independent review of the actual implementation and verification.
+- [x] 5.2 Obtain independent review of the actual implementation and verification. AN-381 passed for the revised implementation; see [verification.md](verification.md).
 
 ## Workflow follow-up
 - AN-381 independently re-reviews the AN-382 patch. Mika integrates after independent review. Sync/archival and main push are outside these implementation stages.

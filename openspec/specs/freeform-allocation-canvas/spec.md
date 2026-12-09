@@ -57,3 +57,12 @@ All key allocation business tasks SHALL be keyboard-completable via `Tab`, `Ente
 #### Scenario: Nudge a room frame with keyboard and respect layout boundaries
 - **WHEN** an operator focuses a solid room header, presses `Enter` and an arrow key, and later uses zoom or auto-layout buttons via keyboard
 - **THEN** the room and its member machines shift coordinates with collision protection and zero business draft, while freehand stage panning and corner resizing stay clearly scoped as non-business visual layout gestures
+
+### Requirement: Centered assignment and task labels
+
+Machine cards on the allocation canvas SHALL horizontally center the actual person and task label text within each label's outer border and vertically center it relative to the existing remove control without reducing interactive target sizes.
+
+#### Scenario: Labels with remove controls
+- **WHEN** the operator views a card with assigned people and tasks
+- **THEN** at 1440px and 1024px in the desktop browser check, each rendered text line's horizontal center is within 1 CSS px of its label's outer center and the text block's vertical center is within 1 CSS px of the corresponding remove control
+- **AND** long text wraps without overlapping the remove control, which remains usable with the existing touch and zoom sizes

@@ -13,11 +13,14 @@ from zoneinfo import ZoneInfo
 from .allocations import delete_task, read_allocation, read_tasks, save_batch, save_task
 from .archive_analysis import ARCHIVE_ANALYSIS_IDLE_SECONDS, ArchiveAnalysis, archive_bounds
 from .collector import CollectionError, Collector, cpu_percent
-from .config import DEFAULT_IDLE_MEMORY_TOLERANCE_MIB, DEFAULT_SSH_CONNECT_TIMEOUT, Machine, MachineSettings
+from .config import (
+    DEFAULT_IDLE_MEMORY_TOLERANCE_MIB, DEFAULT_SSH_CONNECT_TIMEOUT, INHERITABLE_MACHINE_FIELDS, Machine, MachineSettings,
+)
 from .history_schema import IncompatibleSchema
 from .groups import compute_key, group_history_data, storage_key, summarize_resources
 from .history import DAY_MS, GPU_FIELDS, History, HistoryInUse, MAX_POINTS, WARM_HOURS, WARM_MS, downsample
 from .machine_views import SCOPED_METRICS, SourceObservation, machine_resource_metrics, preferred_observation
+from .network import interface_counters, throughput
 from .resources import StorageAdapter, StorageObservation
 from .managed_ssh import EnrollmentError, ManagedSSH, canonical_host
 from .schedule import read_schedule, window
@@ -25,11 +28,10 @@ from .transport import PollingSSH, TransportError
 
 
 log = logging.getLogger(__name__)
-DEVICE_FIELDS = ('uuid', 'index', 'name', 'bus_id')
+DEVICE_FIELDS = ('uuid', 'index', 'name', 'bus_id', 'memory_total_mib')
 PROCESS_FIELDS = ('pid', 'type', 'name', 'uid', 'user', 'workload', 'used_memory_mib', 'started_at', 'elapsed_seconds')
 ARCHIVE_ZONE = ZoneInfo('UTC')
 PURGE_ERRORS = (OSError, sqlite3.Error, ValueError, KeyError, TypeError, EOFError, CompressionError)
-INHERITABLE_MACHINE_FIELDS = {'idle_memory_tolerance_mib', 'configuration_cluster_id'}
 
 
 def configuration_layer(override, scope, ids=(), *, inherited=None):
@@ -72,6 +74,14 @@ def avg(values):
     return sum(values)/len(values) if values else None
 
 
+def system_identity(raw):
+    if not isinstance(raw, dict):
+        return {}
+    return {key:value.strip() for key in ('hostname','cpu_architecture','model')
+            if isinstance(value := raw.get(key), str) and value.strip() and len(value) <= 160
+            and all(char.isprintable() for char in value)}
+
+
 def metrics_from(data, percent):
     memory = data.get('memory')
     if memory and 'used_bytes' not in memory:
@@ -97,6 +107,7 @@ def metrics_from(data, percent):
             'memory':memory, 'memory_percent':100*memory['used_bytes']/memory['total_bytes']
             if memory and memory['total_bytes'] else None,
             'root_disk':data.get('root_disk'), 'uptime_seconds':data.get('uptime_seconds'),
+            'system_identity':system_identity(data.get('system_identity')),
             'driver_version':data.get('driver_version'), 'gpu_inventory_complete':complete,
             **({'gpu_inventory_empty':True} if data.get('gpu_inventory_empty') else {}),
             'gpu_percent':avg(utilization), 'gpu_util_count':len(utilization), 'gpu_power_w':total_power,
@@ -159,6 +170,7 @@ class Monitor:
         self.inventory_complete = {}
         self.last_seen = {}
         self.cpu_baseline = {}
+        self.network_baseline = {}
 
     @property
     def tasks(self):
@@ -250,6 +262,7 @@ class Monitor:
         await self.stop_sampler(machine.id)
         self.latest.pop(machine.id, None)
         self.cpu_baseline.pop(machine.id, None)
+        self.network_baseline.pop(machine.id, None)
         self.start_sampler(machine)
 
     async def close(self):
@@ -314,7 +327,7 @@ class Monitor:
         for index in (self.ssh_pins,self.machine_order,self.aliases,self.machine_assignees):
             index.pop(identity, None)
         for index in (self.latest,self.scopes,self.source_observations,self.inventory,self.inventory_complete,
-                      self.last_seen,self.cpu_baseline):
+                      self.last_seen,self.cpu_baseline,self.network_baseline):
             index.pop(machine.id, None)
         await self.clean_removed_archives(identity)
         self.schedule_removal_retry()
@@ -767,7 +780,7 @@ class Monitor:
         return machine, pins
 
     async def persist_registration(self, request, machine, settings, pins):
-        excluded = INHERITABLE_MACHINE_FIELDS.copy()
+        excluded = set(INHERITABLE_MACHINE_FIELDS)
         if machine.target_os == 'linux':
             excluded.add('target_os')
         if machine.ssh_auth_mode == 'external':
@@ -1170,6 +1183,16 @@ class Monitor:
                     else:
                         percent = cpu_percent(previous, counters)
             metrics = metrics_from(data, percent)
+            network = interface_counters(data.get('network_counters')) if (
+                machine.target_os == 'linux' and self.scopes[machine.id] == 'host' and 'system' in machine.active_checks
+            ) else None
+            previous_network = self.network_baseline.pop(machine.id, None)
+            if network is not None:
+                if previous_network:
+                    last_boot, last_at, previous = previous_network
+                    if last_boot == boot and 0 < started-last_at <= stale:
+                        metrics['network_throughput'] = throughput(previous, network, stale)
+                self.network_baseline[machine.id] = (boot, started, network)
             warnings = data.get('warnings', [])
             source_at = data.get('source_observed_at')
             snapshot.update(status='warning' if warnings else 'normal', warnings=warnings, boot=boot,
@@ -1186,6 +1209,7 @@ class Monitor:
             snapshot.update(status='unknown', reason='采集字段格式不可用')
         if snapshot['metrics'] is None:
             self.cpu_baseline.pop(machine.id, None)
+            self.network_baseline.pop(machine.id, None)
         snapshot['received_at'] = self.clock()
         return snapshot
 
@@ -1201,6 +1225,8 @@ class Monitor:
                     **self.user_view(machine.history_key), **self.group_links(compute_key(machine.history_key)), hardware_kind=self.hardware_kind(machine),
                     configured_hardware_kind=machine.hardware_kind,
                     scope=(view.get('metrics') or {}).get('scope', self.scopes.get(machine.id)), address=machine.display_address,
+                    machine_description=machine.machine_description,
+                    connection_address=machine.address or machine.ssh_alias or machine.display_address,
                     mode=machine.mode, target_os=machine.target_os, ssh_auth_mode=machine.ssh_auth_mode,
                     require_gpu=machine.hardware_kind != 'cpu' and
                     (machine.require_gpu or 'gpu' in machine.active_checks or bool(self.inventory.get(machine.id))),
@@ -1507,12 +1533,13 @@ class Monitor:
         async with self.settings_lock:
             data = self.snapshot()
             if self.registry_loaded:
-                allocations = await offload(read_allocation,self.history,self.allocation_targets())
+                allocations = await offload(read_allocation,self.history,self.allocation_targets(),True)
                 for row in (*data['machines'],*data['storage']):
                     record = allocations.get(row['id'])
                     if record:
                         row['resource_revision'] = record['resource_revision']
                         row['task_ids'] = record['task_ids']
+                        row['task_labels'] = record.get('task_labels', [])
         return data
 
     async def change_task(self, id=None, body=None):

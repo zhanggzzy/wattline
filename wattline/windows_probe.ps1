@@ -105,7 +105,7 @@ function Read-ProcessEvidence($Xml, $Cutoff) {
 
 try {
     $config = ConvertFrom-Json -InputObject ([Console]::ReadLine())
-    $product = Get-CimInstance Win32_ComputerSystemProduct -Property UUID
+    $product = Get-CimInstance Win32_ComputerSystemProduct -Property UUID, Vendor, Name
     $os = Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime, SystemDrive, TotalVisibleMemorySize, FreePhysicalMemory
     $uuid = [Guid]$product.UUID
     $hostId = $uuid.ToString('N')
@@ -122,6 +122,11 @@ try {
     $data = @{ host_id = $hostId; boot_id = $boot.ToString('o') }
     if (!$config.identity_only) {
         $data.source_observed_at = ([DateTimeOffset]$sample).ToUnixTimeMilliseconds() / 1000
+        $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+        $data.system_identity = @{ hostname = [Environment]::MachineName; cpu_architecture = $architecture }
+        if ($product.Name -and $product.Name.Trim() -notin @('None', 'Unknown', 'Default String', 'System Product Name', 'To Be Filled By O.E.M.')) {
+            $data.system_identity.model = ("$($product.Vendor) $($product.Name)").Trim()
+        }
         if ('cpu' -in $config.checks) {
             try {
                 $data.cpu_count = (Get-CimInstance Win32_ComputerSystem -Property NumberOfLogicalProcessors).NumberOfLogicalProcessors

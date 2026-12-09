@@ -2,8 +2,8 @@
 
 const groupMetrics = ['cpu','memory_used','memory','gpu','power','storage'];
 const overviewTabs = ['room','cluster','machine'];
-const managementTabs = ['room','cluster','machine','people'];
-const groupLabel = kind => t({room:'rooms',cluster:'clusters',machine:'machines',people:'people_directory'}[kind]);
+const managementTabs = ['room','cluster','machine'];
+const groupLabel = kind => t({room:'rooms',cluster:'clusters',machine:'machines'}[kind]);
 const groupedOverview = () => Boolean(state.snapshot?.groups);
 const groupList = kind => state.snapshot?.groups?.[kind === 'room' ? 'rooms' : 'clusters'] ?? [];
 const groupRecord = (kind,id) => groupList(kind).find(group => group.id === id);
@@ -278,7 +278,7 @@ function groupDetailPage(group,kind) {
       ${group.location ? ' · '+escape(group.location) : ''}</p></div>
     <div class="title-actions"><button type="button" class="control" data-edit-group="${kind}" data-edit-id="${escape(group.id)}" ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button>
     ${room ? `<button type="button" class="control primary-control" data-add-machine>${t('add_resource')}</button>` : ''}</div></section>
-    <section class="metrics">${cards.map(([label,key,scope]) => `<article class="metric"><p class="metric-name">${label}</p>
+    <section class="metrics${room ? ' room-detail-metrics' : ''}">${cards.map(([label,key,scope]) => `<article class="metric"><p class="metric-name">${label}</p>
       <strong>${summaryCell(group,kind,key,scope)}</strong></article>`).join('')}</section>
     <div class="column details-layout">
     <section class="panel resource-panel"><div class="panel-head"><h2>${t(room ? 'related_clusters' : 'related_rooms')}</h2></div>
@@ -297,9 +297,6 @@ function managementPage() {
         <div class="manage-machine-meta"><button type="button" class="row-open" data-host="${escape(node.id)}">${machineGlyph(node)}<span><strong>${escape(node.name)}</strong><small class="mono">${escape(node.address)}${node.hardware_kind ? ` · ${hardwareLabel(node.hardware_kind)}` : ''}</small></span></button>
         ${status(node.status, machineStates[node.status])}</div>
         <button type="button" class="control" data-manage-machine="${escape(node.id)}">${t('configure')}</button></li>`).join('')}</ul>`
-      : kind === 'people' ? `<div class="panel-head"><h2>${t('people_directory')}</h2>
-      <button type="button" class="control" data-people-directory>${t('configure')}</button></div>
-      ${basicTable([t('person_name')],directoryPeople().map(person => [escape(person.name)]))}`
       : `<div class="panel-head"><h2>${groupLabel(kind)}</h2>
       <button type="button" class="control primary-control" data-edit-group="${kind}">${t(kind === 'room' ? 'add_room' : 'add_cluster')}</button></div>
       ${basicTable([groupLabel(kind),t(kind === 'room' ? 'room_owner' : 'resource_user_mode'),t('group_members'),t('configure')],
@@ -310,11 +307,22 @@ function managementPage() {
           </span>`]))}`}</section>`;
 }
 
+function peoplePage() {
+  const people = directoryPeople();
+  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('people_directory')}</p>
+    ${heading(t('people_directory'))}</div></section>
+    <section id="people-page" class="panel resource-panel"><div class="panel-head"><h2>${t('person_name')}</h2>
+      <button id="configure-people" type="button" class="control" data-people-directory ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button>
+    </div>${people.length ? basicTable([t('person_name')],people.map(person => [chipName(person.name)]))
+      : `<p class="empty">${t('no_people')}</p>`}</section>`;
+}
+
 function groupBreadcrumb() {
-  if (!state.group && !state.trail.length && !['manage','schedule','allocate'].includes(state.page)) return null;
+  if (!state.group && !state.trail.length && !['manage','schedule','allocate','people'].includes(state.page)) return null;
   const link = `<button type="button" data-overview class="crumb-button">${t('overview')}</button>`;
   if (state.page === 'allocate') return link+`<span aria-hidden="true">›</span><strong>${t('allocation_canvas')}</strong>`;
   if (state.page === 'schedule') return link+`<span aria-hidden="true">›</span><strong>${t('usage_schedule')}</strong>`;
+  if (state.page === 'people') return link+`<span aria-hidden="true">›</span><strong>${t('people_directory')}</strong>`;
   if (state.page === 'manage') return link+`<span aria-hidden="true">›</span><strong>${t('group_management')}</strong>`;
   const trail = state.trail.flatMap(item => {
     const group = groupRecord(item.kind,item.id);
@@ -344,14 +352,15 @@ function setGroupPage(kind,id,remember = true) {
   byId('page-heading')?.focus({preventScroll:true});
 }
 
-function openManagement(remember = true) {
+function openManagement(remember = true, page = 'manage') {
   if (remember && !state.page && !state.machine) state.overviewScroll = window.scrollY;
-  state.page = 'manage';
+  state.page = page;
   state.machine = state.gpu = state.group = null;
   state.trail = [];
   state.focused = false;
-  if (remember) updateWorkspaceURL('manage');
+  if (remember) updateWorkspaceURL(page);
   renderPage(true);
+  paint();
   window.scrollTo(0,0);
   byId('page-heading')?.focus();
 }
@@ -372,7 +381,7 @@ function restoreWorkspaceURL() {
   else if (kind === 'alerts') openAlerts(id ? Number(id) : null,false);
   else if (kind === 'allocate') openAllocation(false);
   else if (kind === 'schedule') openUsageSchedule(false);
-  else if (kind === 'manage') openManagement(false);
+  else if (kind === 'manage' || kind === 'people') openManagement(false,kind);
   else if (!kind || kind === 'overview') openHost(null,false);
 }
 
@@ -554,6 +563,7 @@ function setupGroupUI() {
     else if (button.hasAttribute('data-workspace-allocate')) openAllocation();
     else if (button.hasAttribute('data-workspace-schedule')) openUsageSchedule();
     else if (button.hasAttribute('data-workspace-manage')) openManagement();
+    else if (button.hasAttribute('data-workspace-people')) openManagement(true,'people');
     else if (button.hasAttribute('data-global-configuration')) openGlobalConfiguration();
     else if (editGroup || deleteGroup) openGroupDialog(editGroup || deleteGroup,editId,Boolean(deleteGroup));
     else if (button.hasAttribute('data-clear-groups')) {

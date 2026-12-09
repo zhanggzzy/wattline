@@ -236,7 +236,7 @@ function allocControl(kind,id,label,css='') {
 }
 
 function allocTag(field,id,name,machine) {
-  return `<span class="alloc-tag ${field}">${chipName(name)}
+  return `<span class="alloc-tag ${field}"><span class="alloc-tag-name">${chipName(name)}</span>
     <button type="button" class="control alloc-detach" data-alloc-detach="${field}" data-entry="${escape(id)}"
        data-machine="${escape(machine)}" aria-label="${escape(t('allocation_detach',{name}))}">×</button></span>`;
 }

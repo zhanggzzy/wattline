@@ -51,8 +51,19 @@ class AliasUpdate(BaseModel):
         return value or None
 
 
+def validate_machine_description(value):
+    if value and any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError('机器描述须为单行文字')
+    return value or None
+
+
+INHERITABLE_MACHINE_FIELDS = frozenset({'idle_memory_tolerance_mib', 'configuration_cluster_id', 'machine_description'})
+
+
 class MachineSettings(AliasUpdate):
     alias: str | None = Field(default=None, max_length=80)
+    machine_description: str | None = Field(default=None, max_length=128)
+    _validate_description = field_validator('machine_description')(validate_machine_description)
     enabled: bool = True
     hardware_kind: ComputeKind | None = None
     room_id: MachineId | None = None
@@ -215,6 +226,8 @@ class Machine(BaseModel):
     id: MachineId
     name: str | None = Field(default=None, min_length=1, max_length=80)
     address: str | None = Field(default=None, min_length=1, max_length=128)
+    machine_description: str | None = Field(default=None, max_length=128)
+    _validate_description = field_validator('machine_description')(validate_machine_description)
     mode: Literal['local', 'ssh']
     target_os: TargetOS = 'linux'
     ssh_auth_mode: Literal['external', 'managed'] = 'external'

@@ -1121,12 +1121,14 @@ def test_register_and_reconfigure_with_pinned_host_and_persistent_settings(tmp_p
                            headers={'Sec-Fetch-Site':'cross-site'}).status_code == 403
         assert client.post('/api/machines',json={'host':'offline.invalid'}).status_code == 502
         response = client.post('/api/machines',json={'host':'2001:db8::114','ssh_user':'observer',
-            'alias':'新机器','enabled':False,'interval_seconds':60,'checks':['gpu'],
+            'alias':'新机器','machine_description':' Synthetic Model ','enabled':False,'interval_seconds':60,'checks':['gpu'],
             'ssh_connect_timeout_seconds':10})
         assert response.status_code == 201
         created = response.json()
         assert created['name'] == '新机器' and created['status'] == 'disabled'
         assert created['assigned_users'] == []
+        assert created['machine_description'] == 'Synthetic Model'
+        assert created['connection_address'] == '2001:db8::114'
         person = client.post('/api/people', json={'name': '值班员'}).json()
         assignees = f"/api/machines/{created['id']}/assignees"
         assert client.put(assignees, json={'person_ids': [person['id']]}).json()['assigned_users'] == [person]
@@ -1137,6 +1139,7 @@ def test_register_and_reconfigure_with_pinned_host_and_persistent_settings(tmp_p
         assert client.put(url,json={'checks':['processes']}).status_code == 422
         assert client.put(url,json={'ssh_connect_timeout_seconds':0}).status_code == 422
         assert client.put(url,json={'host':'other.invalid'}).status_code == 422
+        assert client.put(url,json={'machine_description':'a\nb'}).status_code == 422
         result = client.put(url,json={'alias':'新名称','enabled':True,
                                       'checks':['gpu'],'interval_seconds':90}).json()
         assert result['name'] == '新名称' and result['stale_ms'] == 107000
@@ -1153,11 +1156,13 @@ def test_register_and_reconfigure_with_pinned_host_and_persistent_settings(tmp_p
         restored = next(node for node in client.get('/api/snapshot').json()['machines'] if node['id'] == created['id'])
         assert (restored['name'],restored['enabled'],restored['interval_seconds'],restored['checks']) == (
             '新名称',True,90,['gpu'])
+        assert restored['machine_description'] == 'Synthetic Model'
         assert (restored['assigned_users'], restored['ssh_connect_timeout_seconds']) == ([person], 10)
         assert client.request('DELETE', f"/api/machines/{restored['id']}", json={'confirm': True}).status_code == 200
         reenrolled = client.post('/api/machines', json={'host': '2001:db8::114', 'ssh_user': 'observer',
                                  'enabled': False, 'ssh_connect_timeout_seconds': 10})
         assert reenrolled.status_code == 201
+        assert reenrolled.json()['machine_description'] is None
         assert reenrolled.json()['assigned_users'] == []
         assert client.get('/api/snapshot').json()['people'] == [person]
 

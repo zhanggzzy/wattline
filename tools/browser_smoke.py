@@ -367,9 +367,9 @@ def check_unlimited_container(browser):
     expect(cell).not_to_contain_text('0.0 GiB')
     used_text = cell.locator('[data-value="demo-1-memory"]').inner_text()
     test_page.get_by_role('button', name='查看 训练节点 Alpha', exact=True).click()
-    expect(test_page.locator('.metric [data-value="card-memory"]')).to_have_text('1.0')
-    expect(test_page.locator('.metric [data-value="memory-detail"]')).to_contain_text('无 cgroup 内存上限')
-    expect(test_page.locator('.metric [data-value="memory-detail"]')).not_to_contain_text('0.0 GiB')
+    expect(test_page.locator('.machine-reading [data-value="card-memory"]')).to_have_text('1.0 GiB')
+    expect(test_page.locator('.machine-reading [data-value="memory-detail"]')).to_contain_text('无 cgroup 内存上限')
+    expect(test_page.locator('.machine-reading [data-value="memory-detail"]')).not_to_contain_text('0.0 GiB')
     test_page.screenshot(path=str(OUT/'container-unlimited.png'), full_page=True)
     assert not page_errors, page_errors
     test_page.close()
@@ -609,7 +609,7 @@ def check_focus_layout(browser):
     rail.press('Enter')
     expect(page.locator('#rail-nav [data-host="demo-1"]')).to_have_attribute('aria-current','page')
     # CPU/system facts remain on the machine page and trends span the whole detail row.
-    expect(page.locator('[data-value="card-cpu"]')).to_have_text('42')
+    expect(page.locator('[data-value="card-cpu"]')).to_have_text('42%')
     expect(page.locator('[data-value="cores"]')).to_contain_text('64')
     expect(page.locator('[data-value="load"]')).to_have_text('12.00')
     expect(page.locator('[data-value="disk"]')).to_contain_text('500.0')
@@ -785,7 +785,7 @@ def check_focus_layout(browser):
     expect(page.locator('.hardware-panel')).to_contain_text('No verified devices yet')
     page.evaluate("state.snapshot.machines[0].checks=['cpu','memory']; state.snapshot.machines[0].require_gpu=false; renderPage(); paint()")
     expect(page.locator('.hardware-panel')).to_contain_text('Monitored as a CPU-only machine')
-    expect(page.locator('[data-value="card-cpu"]')).to_have_text('42')
+    expect(page.locator('[data-value="card-cpu"]')).to_have_text('42%')
     assert not errors, errors
     page.close()
     # Persistence and unavailable storage are exercised separately.
@@ -1820,7 +1820,7 @@ def check_people_directory(browser):
                 expect(summary).to_be_visible()
                 for value in (label, literal_name, long_name):
                     expect(summary).to_contain_text(value)
-                expect(summary).to_contain_text(long_name + ("和" if label == "使用者：" else " and ") + literal_name)
+                assert set(summary.locator(".person-chip").all_text_contents()) == {literal_name,long_name}
                 assert summary.locator("b").count() == 0
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 box = summary.evaluate("""el => ({
@@ -2445,10 +2445,11 @@ with sync_playwright() as p:
     expect(page.locator("#host-rows tr").first).to_have_attribute("data-machine-row", "demo-2")
     page.get_by_role("button", name="查看 训练节点 Alpha", exact=True).click()
     expect(page.get_by_role("heading", name="硬件与 GPU 进程")).to_be_visible()
-    expect(page.locator(".page-title")).to_contain_text("使用者：张工")
+    expect(page.locator(".page-title .machine-assignees")).to_contain_text("使用者：")
+    expect(page.locator(".page-title .machine-assignees .person-chip")).to_have_text("张工")
     expect(page.locator(".hardware-table")).to_contain_text("demo-user")
-    expect(page.locator('.metric [data-value="card-memory"]')).to_have_text("38")
-    expect(page.locator('.metric [data-value="memory-detail"]')).to_have_text("48.0 GiB / 128.0 GiB 已用")
+    expect(page.locator('.machine-reading [data-value="card-memory"]')).to_have_text("38%")
+    expect(page.locator('.machine-reading [data-value="memory-detail"]')).to_have_text("48.0 GiB / 128.0 GiB 已用")
     page.get_by_role("button", name="查看 GPU 0", exact=True).click()
     expect(page.locator(".gpu-info")).to_contain_text("GPU-synthetic-01")
     expect(page.locator("#gpu-dialog .process-table")).to_contain_text("demo-user")
@@ -2463,7 +2464,8 @@ with sync_playwright() as p:
     page.get_by_role("button", name="保存", exact=True).click()
     expect(page.locator("#machine-dialog")).not_to_be_visible()
     expect(page.locator("#page-heading")).to_contain_text("合成训练节点")
-    expect(page.locator(".page-title")).to_contain_text("使用者：张工")
+    expect(page.locator(".page-title .machine-assignees")).to_contain_text("使用者：")
+    expect(page.locator(".page-title .machine-assignees .person-chip")).to_have_text("张工")
     page.get_by_role("button", name="配置", exact=True).click()
     page.get_by_role("button", name="移除节点", exact=True).click()
     expect(page.locator("#remove-cancel")).to_be_focused()
@@ -2584,7 +2586,7 @@ with sync_playwright() as p:
     page.locator('#host-rows [data-host="demo-2"]').click()
     expect(page.get_by_role('heading',name='Hardware & GPU processes')).to_be_visible()
     expect(page.locator('.hardware-table')).to_contain_text('demo-user')
-    expect(page.locator('.metric [data-value="memory-detail"]')).to_have_text('48.0 GiB / 128.0 GiB used')
+    expect(page.locator('.machine-reading [data-value="memory-detail"]')).to_have_text('48.0 GiB / 128.0 GiB used')
     page.get_by_role('button',name='View GPU 0',exact=True).click()
     expect(page.locator('#gpu-dialog-title')).to_have_text('GPU 0 device information')
     expect(page.locator('#gpu-dialog .process-table')).to_contain_text('demo-user')

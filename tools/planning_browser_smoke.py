@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect, sync_playwright
 
-from resource_browser_smoke import open_api_page, ORIGIN
+from resource_browser_smoke import open_api_page, ORIGIN, OUT
 from wattline.app import create_app
 from wattline.config import Config, Machine
 from wattline.resources import update_alerts
@@ -204,13 +204,30 @@ def check_canvas(browser):
                 assert saved.value.status == 200
                 result = {row['id']:row for row in client.get('/api/snapshot').json()['machines']}['fixture']
                 assert [row['id'] for row in result['assigned_users']] == [p1] and result['task_ids'] == [note['id']]
+                assert result['task_labels'] == ['Fixture Note']
+                for width in (1440,1024):
+                    page.set_viewport_size({'width':width,'height':1050})
+                    for kind in ('person_ids','task_ids'):
+                        tag = page.locator(f'#allocation-stage [data-machine-target=fixture] .alloc-tag.{kind}')
+                        name = tag.locator('.alloc-tag-name')
+                        expect(name).to_have_css('text-align','center')
+                        check = tag.evaluate("""tag => {
+                            const label = tag.querySelector('.alloc-tag-name').getBoundingClientRect();
+                            const button = tag.querySelector('.alloc-detach').getBoundingClientRect();
+                            return {offset:Math.abs((label.top + label.height / 2) - (button.top + button.height / 2)),
+                                 width:button.width,height:button.height};
+                        }""")
+                        assert check['offset'] <= 1 and check['width'] >= 24 and check['height'] >= 24, (width,kind,check)
+                    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                page.set_viewport_size({'width':1440,'height':1050})
+                page.locator('#allocation-stage [data-machine-target=fixture]').screenshot(path=OUT/'an379-canvas-tags.png')
                 assert [row['person_id'] for row in client.get('/api/schedule/machines').json()['machines'][0]['spans']] == [p1]
 
                 for width in (390,320):
                     page.set_viewport_size({'width':width,'height':850})
                     expect(page.locator('#allocation-mobile')).to_be_visible()
                     assert page.evaluate('document.documentElement.scrollWidth === innerWidth')
-                    assert len(page.locator('#rail-links button').all()) == 5
+                    assert len(page.locator('#rail-links button').all()) == 6
                     assert all(button.bounding_box()['height'] >= 44 and button.bounding_box()['width'] >= 44
                                for button in page.locator('#rail-links button').all())
                     for selector in ('#allocation-refresh', '#allocation-dock .allocation-actions .control:visible', '.alloc-pool-items .control:visible', '.allocation-pool-switch button:visible'):
@@ -323,9 +340,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser')
     args = parser.parse_args()
+    OUT.mkdir(exist_ok=True)
     with sync_playwright() as p:
         with p.chromium.launch(executable_path=args.browser) as browser:
             check_schedule(browser)
             check_canvas(browser)
+            print('PASS: AN-379 person and task labels centered at 1440px and 1024px, with committed task labels in the snapshot')
             print("PASS: canvas geometry, keyboard, real note drag, atomic persistence, conflict dialog, narrow editor and navigation")
             print('PASS: live API timetable, parallel lanes, independent anomaly, pre-tracking dates, narrow cards and existing detail charts')

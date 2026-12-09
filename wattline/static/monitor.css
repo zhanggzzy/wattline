@@ -838,7 +838,7 @@
 
     .shell:not(.rail-collapsed) .rail-links {
       display: grid;
-      grid-template-columns: repeat(5, minmax(44px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(max(44px, (100% - 20px) / 6), 1fr));
       gap: 4px;
       padding-top: 12px;
     }
@@ -928,7 +928,7 @@
       gap: 6px 8px;
     }
 
-    .top-actions .time {
+    .top-actions #clock {
       display: none;
     }
 
@@ -1969,6 +1969,91 @@
 }
 
 @layer views {
+  .machine-title .title-actions .time {
+    min-inline-size: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .machine-identity-line, .machine-reading dd, .network-scope {
+    overflow-wrap: anywhere;
+  }
+
+  .machine-metadata, .page-title .machine-assignees {
+    margin-block-start: 0.5rem;
+  }
+
+  .page-title .machine-assignees {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.3rem;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+
+  .machine-metadata .person-chip > span {
+    font-weight: 400;
+  }
+
+  .machine-resource-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    gap: 0.75rem;
+    margin-block: 0.75rem;
+  }
+
+  .machine-reading .reading-values {
+    display: grid;
+    gap: 0.5rem;
+    margin: 0;
+  }
+
+  .reading-values > div {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: baseline;
+    gap: 0.75rem;
+  }
+
+  .reading-values dt {
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+
+  .reading-values dd {
+    margin: 0;
+    font-weight: 600;
+  }
+
+  .machine-network {
+    margin-block-end: 0.75rem;
+  }
+
+  .network-scope {
+    margin: 0;
+    padding: 0.75rem 1rem;
+    color: var(--muted);
+  }
+
+  .room-detail-metrics .metric {
+    min-block-size: 0;
+  }
+
+  .room-detail-metrics .metric-name {
+    font-size: var(--text-xs);
+  }
+
+  .room-detail-metrics .metric strong {
+    font-size: var(--text-lg);
+    overflow-wrap: anywhere;
+  }
+
+  #people-page td {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
   /* Overview tabs & panels */
   #overview-tab-panel {
     display: grid;
@@ -2911,27 +2996,6 @@
     max-inline-size: min(100%, 22rem);
   }
 
-  .ssh-evidence {
-    margin-block: 0 18px;
-  }
-
-  .ssh-evidence .panel-body {
-    display: grid;
-    gap: 8px;
-    font-size: var(--text-sm);
-    color: var(--muted);
-  }
-
-  .ssh-evidence ul {
-    max-block-size: 13rem;
-    overflow: auto;
-    margin: 0;
-    padding-inline-start: 18px;
-    color: var(--ink);
-    display: grid;
-    gap: 4px;
-  }
-
   .gpu-list {
     display: grid;
     gap: 8px;
@@ -3794,6 +3858,11 @@
     white-space: pre-wrap;
   }
 
+  .alloc-tag-name {
+    min-inline-size: 0;
+    text-align: center;
+  }
+
   .alloc-tag.cluster_ids {
     border-style: dashed;
     background: var(--bg-subtle);
@@ -3810,6 +3879,7 @@
   }
 
   .alloc-tag .alloc-detach {
+    flex: none;
     min-block-size: 24px;
     min-inline-size: 24px;
     padding: 0;

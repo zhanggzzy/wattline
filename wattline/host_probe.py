@@ -7,6 +7,7 @@ from pathlib import Path
 import pwd
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -400,6 +401,51 @@ def container_metrics(proc, warnings, checks):
     return metrics
 
 
+def read_system_identity(sys_dmi=Path('/sys/class/dmi/id')):
+    uname = os.uname()
+    identity = {'hostname':uname.nodename, 'cpu_architecture':uname.machine}
+    def dmi(name):
+        try:
+            value = (sys_dmi/name).read_text().strip()
+        except (OSError, UnicodeError):
+            return None
+        if (value and len(value) <= 80 and value.isprintable()
+                and value.casefold() not in {'none', 'unknown', 'not specified', 'default string', 'system product name',
+                                             'system manufacturer', 'to be filled by o.e.m.'}):
+            return value
+        return None
+
+    product = dmi('product_name')
+    if product:
+        vendor = dmi('sys_vendor')
+        identity['model'] = vendor+' '+product if vendor and not product.casefold().startswith(vendor.casefold()) else product
+    return identity
+
+
+def linux_interface_counters(proc, interface_index=socket.if_nametoindex, clock=time.monotonic_ns):
+    try:
+        namespace = str((proc/'self/ns/net').readlink())
+        sampled_ns = clock()
+        lines = (proc/'self/net/dev').read_text().splitlines()
+        if len(lines) < 2 or 'Receive' not in lines[0] or 'Transmit' not in lines[0]:
+            return None
+        interfaces = {}
+        for line in lines[2:]:
+            name, separator, fields = line.rpartition(':')
+            name = name.strip()
+            if not separator or not name or name in interfaces:
+                return None
+            if name == 'lo':
+                continue
+            counters = [int(value) for value in fields.split()]
+            if len(counters) != 16 or any(value < 0 for value in counters):
+                return None
+            interfaces[name] = [interface_index(name), counters[0], counters[8]]
+        return {'sampled_ns':sampled_ns, 'namespace':namespace, 'interfaces':interfaces} if interfaces else None
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
 def monitor(config):
     proc, host_id, boot_id = host_identity(config)
     source_observed_at = source_wall_time()
@@ -417,6 +463,13 @@ def monitor(config):
     else:
         metrics = monitor_metrics(proc, warnings, checks)
     root_disk = None
+    # An explicitly mounted proc tree does not establish our UTS/network namespace
+    # or sysfs as the observed host's. Never attach local namespace facts to it.
+    native_host_view = not container_endpoint and proc == Path('/proc')
+    if native_host_view:
+        metrics['system_identity'] = read_system_identity()
+        if 'system' in checks:
+            metrics['network_counters'] = linux_interface_counters(proc)
     if not container_endpoint and 'system' in checks:
         try:
             stat = os.statvfs(proc/'1/root' if proc != Path('/proc') else '/')

@@ -120,7 +120,7 @@ def nvidia_metrics(data, options, warnings):
 def metrics(data, options):
     warnings = []
     checks = options['checks']
-    result = {key:data[key] for key in ('host_id', 'boot_id', 'source_observed_at') if key in data}
+    result = {key:data[key] for key in ('host_id', 'boot_id', 'source_observed_at', 'system_identity') if key in data}
     result.update(scope='host', load_average=[], warnings=warnings)
     if 'cpu' in checks:
         count = data.get('cpu_count')

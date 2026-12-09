@@ -332,6 +332,21 @@ tokens, CSS layer rules, component anatomy, accessibility invariants, and the
 new-component checklist, and [design and verification notes](docs/frontend-redesign.md)
 for guidance sources, coverage, compatibility, and review handoff.
 
+## Product version
+
+The version in `pyproject.toml` is the release source for the installed
+package, `wattline --version`, and the workbench version shown in its header
+(from `GET /api/snapshot` as `product_version`). Reinstall an editable checkout
+after changing the version to refresh its package metadata.
+
+Wattline uses three numeric segments. Increase **major** for a large feature,
+major refactor, or incompatible public API change, **minor** for functional
+additions, and **patch** for bugfix-only batches. Reset every lower segment to
+zero when increasing a higher one. Wattline follows the number form and reset
+rules of [SemVer 2.0.0](https://semver.org/), but major advances can also signal
+a substantial product or architecture change without an incompatible API
+change. A version bump on its own does not create a tag or a Release.
+
 ## Development changes
 
 All source, tests, configuration, dependency, build script, and repository
@@ -417,6 +432,30 @@ instance name and every available full model name. Model changes seen by a norma
 poll refresh the rail and overview without navigating. Select a
 machine to open it, or expand to restore names. The density preference is saved
 locally when browser storage is available.
+
+The **人员名单 / People directory** has a dedicated primary navigation entry.
+Changes saved in its editor appear in the list after **关闭名单 / Close
+directory** without a page reload. Resource management remains the entry for
+rooms, clusters, and machines.
+
+Machine details show the observed hostname when available, the registered
+address, and the system model if it can be read without elevated privileges.
+An optional registered machine description is a fallback. The page separates
+CPU, GPU, memory, storage, and live network observations. SSH login evidence
+is no longer displayed there. SSH access and monitoring are unchanged.
+
+The live **网络吞吐 / Network throughput** panel shows receive and transmit per
+non-loopback interface, with rate units and the elapsed time between samples.
+It uses the existing system check on Linux hosts with a native, readable
+network view. It does not sum overlapping interfaces or estimate link
+utilization. The first sample, missing or stale reads, resets, container-only
+observations, and Windows show no verified rates. No cumulative counters or
+network rates are added to history.
+
+Existing configurations and historical samples still load. A stored
+`machine_description` is an additive settings field. If downgrading to a
+version without this field, restore the pre-upgrade settings backup rather
+than using the new settings with an older reader.
 
 Machine trends use the full content width. Choose a metric and **全页展示 / Focus
 charts** for a single large plot, then toggle additional metrics to compare them

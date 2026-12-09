@@ -37,6 +37,7 @@
         <label class="locale-control"><span data-i18n="language">语言</span><select id="locale-select" aria-label="语言" data-i18n-aria-label="language"></select></label>
         <span class="status stale" id="sync-state"><span data-i18n="waiting_for_data">等待数据</span></span>
         <span class="time" id="clock"></span>
+        <span class="time product-version" id="product-version" hidden></span>
       </div>
     </header>
     <main class="content" id="main" tabindex="-1">
@@ -93,6 +94,8 @@
       </div>
       <div class="form-grid">
         <label><span data-i18n="display_alias">显示别名</span><input name="alias" type="text" maxlength="80" placeholder="留空使用默认名称" data-i18n-placeholder="leave_blank_for_default_name" autocomplete="off"></label>
+        <label><span data-i18n="machine_description_optional">机器描述（可选）</span><input name="machine_description" type="text" maxlength="128" autocomplete="off" aria-describedby="machine-description-help">
+        <small id="machine-description-help" data-i18n="machine_description_help">仅在无法读取系统型号时显示。</small></label>
         <label><span data-i18n="check_interval_seconds">巡检间隔（秒）</span><input name="interval_seconds" type="number" min="1" max="300" step="any" required></label>
         <label id="ssh-timeout-field"><span data-i18n="ssh_connection_timeout_seconds">SSH 连接超时（秒）</span><input name="ssh_connect_timeout_seconds" type="number" min="1" max="60" step="1" required></label>
       </div>

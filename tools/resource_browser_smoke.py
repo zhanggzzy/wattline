@@ -17,7 +17,7 @@ ORIGIN = 'http://localhost'
 OUT = Path(__file__).resolve().parents[1] / 'artifacts'
 
 
-def open_api_page(browser, client, has_touch=False):
+def open_api_page(browser, client, has_touch=False, snapshot_transform=None):
     def forward(route):
         request = route.request
         if not request.url.startswith(ORIGIN+'/'):
@@ -25,6 +25,8 @@ def open_api_page(browser, client, has_touch=False):
         headers = {name:value for name,value in request.headers.items() if name in ('content-type','sec-fetch-site')}
         response = client.request(request.method, request.url.removeprefix(ORIGIN),
                                   headers=headers, content=request.post_data_buffer)
+        if snapshot_transform is not None and request.url == ORIGIN+'/api/snapshot':
+            return route.fulfill(json=snapshot_transform(response.json()))
         route.fulfill(status=response.status_code, body=response.content,
                       content_type=response.headers.get('content-type'))
 
@@ -161,8 +163,8 @@ def check_machine_sources(browser):
             expect(page.locator('#host-rows [data-machine-row]')).to_have_attribute('data-machine-row',ids[0])
             page.locator('#host-rows .row-open').click()
             expect(page.locator('#page-heading')).to_have_text(ids[0])
-            expect(page.locator('[data-value=card-cpu]')).to_have_text('0')
-            expect(page.locator('[data-value=card-memory]')).to_have_text('50')
+            expect(page.locator('[data-value=card-cpu]')).to_have_text('0%')
+            expect(page.locator('[data-value=card-memory]')).to_have_text('50%')
             page.wait_for_function('state.history?.points.at(-1)?.values[0] === 0 && !state.history.scope')
             page.locator('.machine-sources summary').click()
             expect(page.locator('.machine-sources')).to_contain_text('abababababab')
@@ -176,12 +178,24 @@ def check_machine_sources(browser):
             monitor.latest[ids[0]] = {'observed_at':now,'received_at':now,'status':'offline','metrics':None}
             page.wait_for_function('getHost()?.scope === "container"')
             expect(page.locator('.scope-note')).to_contain_text('容器')
-            expect(page.locator('[data-value=card-cpu]')).to_have_text('60')
+            expect(page.locator('[data-value=card-cpu]')).to_have_text('60%')
             page.goto(ORIGIN+'/#device/'+ids[1])
             expect(page.locator('#page-heading')).to_have_text(ids[0])
             check_sidebar_order(page, client, ids, room)
             page.set_viewport_size({'width':390,'height':844})
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            for source in ids[1:3]:
+                metrics = monitor.latest[source]['metrics']
+                metrics['memory'].update(used_bytes=2643*1024**3//10,total_bytes=10075*1024**3//10)
+                metrics['memory_percent'] = 100*metrics['memory']['used_bytes']/metrics['memory']['total_bytes']
+            page.goto(ORIGIN+'/#room/'+room)
+            expect(page.locator('.room-detail-metrics [data-group-reading=memory]')).to_contain_text('264.3 GiB / 1007.5 GiB')
+            for width in (1440,320):
+                page.set_viewport_size({'width':width,'height':900})
+                section = page.locator('.room-detail-metrics')
+                assert section.evaluate('el => [...el.children].every(card => card.scrollWidth <= card.clientWidth)')
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                section.screenshot(path=OUT/f'an379-room-capacity-{width}.png')
             assert not errors, errors
             page.close()
 
@@ -331,7 +345,7 @@ def check_resources(browser):
 
             page.locator('#rail-nav [data-overview]').click()
             expect(page.locator('.page-title .eyebrow')).to_contain_text('机器总览')
-            assert page.locator('#rail-links .nav-icon svg').count() == 5
+            assert page.locator('#rail-links .nav-icon svg').count() == 6
             locale_color = page.locator('#locale-select').evaluate('el => getComputedStyle(el).color')
             assert locale_color != 'rgb(35, 75, 62)', locale_color
             from wattline.resources import update_alerts
@@ -375,7 +389,169 @@ def check_resources(browser):
             page.close()
 
 
+def check_machine_detail_cards(browser):
+    gpu = Machine(id='mixed-gpu', name='Synthetic GPU Alias', mode='ssh', ssh_alias='gpu.invalid',
+                  address='192.0.2.1', expected_host_id='a'*32, hardware_kind='gpu', expected_gpu_count=2)
+    cpu = Machine(id='plain-cpu', name='Synthetic CPU Alias', mode='ssh', ssh_alias='cpu.invalid',
+                  ssh_user='hide-test-account', expected_host_id='b'*32, hardware_kind='cpu',
+                  machine_description='Registered chassis')
+    with TemporaryDirectory() as directory:
+        now = int(time.time()*1000)
+        config = Config(data_dir=Path(directory), machines=(gpu,cpu))
+        monitor = Monitor(config,clock=lambda:now)
+        monitor.start_sampler = lambda _machine: None
+        for machine in (gpu,cpu):
+            is_gpu = machine is gpu
+            metrics = metrics_from({
+                'scope':'host','cpu_count':64 if is_gpu else 16,
+                'memory':{'used_bytes':400*1024**3, 'total_bytes':1024**4},
+                'root_disk':{'available_bytes':256*1024**3, 'total_bytes':512*1024**3},
+                'system_identity':{'hostname':machine.id+'.fixture','cpu_architecture':'aarch64',
+                                   **({'model':'Observed chassis'} if is_gpu else {})},
+                'gpu_inventory_complete':is_gpu,
+                'gpus':[{'uuid':'GPU-fixture-a','name':'Synthetic A100','memory_total_mib':40960,
+                         'utilization_percent':25,'processes':[]},
+                        {'uuid':'GPU-fixture-b','name':'Synthetic H100','memory_total_mib':81920,
+                         'utilization_percent':75,'processes':[]}] if is_gpu else [],
+                'driver_version':'synthetic-driver' if is_gpu else None,
+            }, 45)
+            monitor.set_inventory(machine,metrics['gpus'],complete=is_gpu)
+            monitor.latest[machine.id] = {'status':'normal','observed_at':now,'received_at':now,'metrics':metrics}
+
+        with TestClient(create_app(config,monitor=monitor),base_url=ORIGIN) as client:
+            operator = client.post('/api/people',json={'name':'Case <literal>'}).json()
+            client.put('/api/machines/mixed-gpu/assignees',json={'person_ids':[operator['id']]}).raise_for_status()
+            task = client.post('/api/tasks',json={'title':'Verify throughput'}).json()
+            revision = client.get('/api/snapshot').json()['machines'][0]['resource_revision']
+            client.post('/api/allocations/batch', json={'edits':[{'id':'mixed-gpu',
+                        'expected_resource_revision':revision,'task_ids':[task['id']]}]}).raise_for_status()
+
+            def include_legacy_feed(snapshot):
+                snapshot['machines'][0]['ssh_evidence'] = {'state':'observed','events':[
+                    {'kind':'login','account':'synthetic-ssh-account','at':now}]}
+                return snapshot
+
+            page, errors = open_api_page(browser,client,snapshot_transform=include_legacy_feed)
+            try:
+                version = client.get('/api/snapshot').json()['product_version']
+                expect(page.locator('#product-version')).to_have_text(f'Wattline v{version}')
+                page.locator('#rail-machines [data-host=mixed-gpu]').click()
+                expect(page.locator('#page-heading')).to_have_text('mixed-gpu.fixture')
+                expect(page.locator('.machine-identity-line')).to_contain_text('192.0.2.1')
+                expect(page.locator('.machine-identity-line')).to_contain_text('Observed chassis')
+                expect(page.locator('.machine-metadata')).to_have_count(2)
+                expect(page.locator('.machine-assignees .person-chip')).to_have_text('Case <literal>')
+                expect(page.locator('.machine-metadata .person-chip').get_by_text('Verify throughput')).to_be_visible()
+                expect(page.locator('#ssh-evidence')).to_have_count(0)
+                expect(page.locator('#content')).not_to_contain_text('synthetic-ssh-account')
+                cards = page.locator('.machine-resource-cards')
+                expect(cards.locator('.machine-reading')).to_have_count(4)
+                expect(cards.locator('#machine-reading-cpu')).to_contain_text('aarch64')
+                expect(cards.locator('#machine-reading-cpu')).to_contain_text('45%')
+                expect(cards.locator('#machine-reading-gpu')).to_contain_text('Synthetic A100')
+                expect(cards.locator('#machine-reading-gpu')).to_contain_text('Synthetic H100')
+                expect(cards.locator('#machine-reading-gpu')).to_contain_text('120.0 GiB')
+                expect(cards.locator('#machine-reading-gpu')).to_contain_text('synthetic-driver')
+                expect(cards.locator('#machine-reading-storage')).to_contain_text('512.0 GiB')
+                expect(page.locator('#network-reading')).to_contain_text('暂无')
+                monitor.latest['mixed-gpu']['metrics']['network_throughput'] = {'sample_seconds':8.25,'interfaces':[
+                    {'name':'eth0','rx_bytes_per_second':2*1024**2,'tx_bytes_per_second':0},
+                    {'name':'eth1','rx_bytes_per_second':9,'tx_bytes_per_second':128*1024},
+                ]}
+                expect(page.locator('#network-reading')).to_contain_text('8.25')
+                expect(page.locator('#network-reading')).to_contain_text('2.00 MiB/s')
+                expect(page.locator('#network-reading')).to_contain_text('0.00 B/s')
+                expect(page.locator('#network-reading')).to_contain_text('128.00 KiB/s')
+                for locale in ('en','zh-CN'):
+                    page.locator('#locale-select').select_option(locale)
+                    for width in (1440,320):
+                        page.set_viewport_size({'width':width,'height':980})
+                        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (locale,width)
+                        assert cards.evaluate('el => [...el.children].every(card => card.scrollWidth <= card.clientWidth)')
+                        if locale == 'zh-CN':
+                            page.screenshot(path=OUT/f'an379-machine-{width}.png', full_page=True)
+                page.emulate_media(forced_colors='active', contrast='more', reduced_motion='reduce')
+                expect(cards.locator('#machine-reading-gpu')).to_have_css('border-top-style','solid')
+                page.evaluate("document.documentElement.style.fontSize = '200%'")
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                page.evaluate("document.documentElement.style.fontSize = ''")
+                page.emulate_media(forced_colors='none', contrast='no-preference', reduced_motion='no-preference')
+                page.set_viewport_size({'width':1440,'height':1000})
+                monitor.inventory_complete['mixed-gpu'] = False
+                monitor.inventory['mixed-gpu'][1]['memory_total_mib'] = None
+                del monitor.latest['mixed-gpu']['metrics']['network_throughput']
+                expect(cards.locator('#machine-reading-gpu')).to_contain_text('已观测设备')
+                expect(cards.locator('#machine-reading-gpu')).not_to_contain_text('120.0 GiB')
+                expect(page.locator('#network-reading')).not_to_contain_text('0.00 B/s')
+                page.locator('#rail-machines [data-host=plain-cpu]').click()
+                expect(page.locator('#page-heading')).to_have_text('plain-cpu.fixture')
+                expect(page.locator('.machine-identity-line')).to_contain_text('Registered chassis')
+                expect(page.locator('.machine-identity-line')).not_to_contain_text('hide-test-account')
+                expect(cards.locator('.machine-reading')).to_have_count(3)
+                expect(cards.locator('#machine-reading-cpu')).to_contain_text('16')
+                expect(cards.locator('#machine-reading-cpu')).to_contain_text('aarch64')
+                assert not errors, errors
+            finally:
+                page.close()
+
+
+def check_primary_people(page, client):
+    page.locator('#rail-links [data-workspace-manage]').click()
+    expect(page.locator('#manage-tab-people')).to_have_count(0)
+    people_entry = page.locator('#rail-links [data-workspace-people]')
+    people_entry.click()
+    expect(people_entry).to_have_attribute('aria-current','page')
+    assert page.url.endswith('#people')
+    expect(page.locator('#page-heading')).to_have_text('人员名单')
+    page.evaluate('window.__directoryWithoutReload = true')
+    editor = page.locator('#people-dialog')
+    name = editor.locator('textarea')
+    listing = page.locator('#people-page')
+
+    page.locator('#configure-people').click()
+    name.fill('Synthetic new person')
+    with page.expect_response(lambda res: res.url.endswith('/api/people') and res.request.method == 'POST') as created:
+        page.locator('#people-save').click()
+    assert created.value.status == 201
+    expect(editor.get_by_text('Synthetic new person', exact=True)).to_be_visible()
+    expect(listing.get_by_text('Synthetic new person', exact=True)).to_have_count(0)
+    page.locator('#people-close').click()
+    expect(editor).to_be_hidden()
+    expect(listing.get_by_text('Synthetic new person',exact=True)).to_be_visible()
+    assert page.evaluate('window.__directoryWithoutReload') is True
+    expect(page.locator('#configure-people')).to_be_focused()
+
+    current = client.get('/api/snapshot').json()['people']
+    page.locator('#configure-people').click()
+    page.locator('#people-close').click()
+    expect(editor).to_be_hidden()
+    page.locator('#configure-people').click()
+    editor.get_by_role('button',name='为 Synthetic new person 改名').click()
+    name.fill('Unsaved name')
+    page.locator('#people-cancel-edit').click()
+    page.locator('#people-close').click()
+    expect(editor).to_be_hidden()
+    page.locator('#configure-people').click()
+    name.fill('Another unsaved name')
+    page.keyboard.press('Escape')
+    expect(editor).to_be_hidden()
+    assert client.get('/api/snapshot').json()['people'] == current
+    expect(listing.get_by_text('Synthetic new person',exact=True)).to_be_visible()
+    expect(listing.get_by_text('Unsaved name',exact=True)).to_have_count(0)
+
+    assert page.evaluate('window.__directoryWithoutReload') is True
+    page.reload()
+    expect(listing.get_by_text('Synthetic new person',exact=True)).to_be_visible()
+    for locale in ('en','zh-CN'):
+        page.locator('#locale-select').select_option(locale)
+        for width in (320,1440):
+            page.set_viewport_size({'width':width,'height':950})
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width,locale)
+    listing.screenshot(path=OUT/'an379-people-after-close.png')
+
+
 def check_groups(page, client):
+    check_primary_people(page, client)
     owner = client.post('/api/people',json={'name':'Synthetic owner'}).json()['id']
     page.locator('#rail-nav [data-workspace-manage]').click()
     expect(page.locator('.page-title .eyebrow')).to_contain_text('资源管理')
@@ -423,8 +599,22 @@ def check_groups(page, client):
     expect(page.locator('.chart-panel')).to_be_visible()
     page.locator('#group-search').fill('East')
     expect(page.locator('.group-summary .resource-table tbody tr')).to_have_count(1)
+    overview_size = page.locator('.overview-metrics .metric strong').first.evaluate(
+        'el => parseFloat(getComputedStyle(el).fontSize)')
     page.locator('.group-summary').get_by_role('button',name='East Room').click()
     expect(page.locator('#page-heading')).to_have_text('East Room')
+    tiles = page.locator('.room-detail-metrics')
+    expect(tiles.locator('.metric')).to_have_count(4)
+    for locale in ('en','zh-CN'):
+        page.locator('#locale-select').select_option(locale)
+        for width in (1440,320):
+            page.set_viewport_size({'width':width,'height':950})
+            assert tiles.locator('strong').first.evaluate('el => parseFloat(getComputedStyle(el).fontSize)') < overview_size
+            assert tiles.evaluate('el => [...el.children].every(card => card.scrollWidth <= card.clientWidth)')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width,locale)
+            if locale == 'zh-CN':
+                tiles.screenshot(path=OUT/f'an379-room-{width}.png')
+    page.set_viewport_size({'width':1440,'height':1000})
     expect(page.locator('#host-rows')).to_contain_text('east-cpu')
     expect(page.locator('#host-rows')).to_contain_text('未入集群')
     page.locator('.resource-panel').get_by_role('button',name='Across Rooms').click()
@@ -670,14 +860,18 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser')
     args = parser.parse_args()
+    OUT.mkdir(exist_ok=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.browser)
         check_overview_power(browser)
         check_machine_sources(browser)
+        check_machine_detail_cards(browser)
         check_resources(browser)
         check_layered_configuration(browser)
         check_ssh_polling_configuration(browser)
         browser.close()
     print('PASS: three overview cards, deduplicated current and rated GPU power, verified machine and container source views, independent coverage, storage enrollment, synthetic capacity, persisted alerts, room/cluster management and navigation, '
           '24-hour chart samples and coverage, keyboard tabs and sorting, filters, narrow layout, persistent sidebar modes, projected memberships, and localized layered configuration with explicit deletion confirmation')
+    print('PASS: AN-379 version, hostname/model/fallback, task and person chips, CPU/mixed GPU, unavailable and live throughput')
+    print('PASS: AN-379 standalone People navigation, saved/closed and cancelled state, compact room tiles on 320px and desktop')
     print('PASS: localized SSH polling configuration, cancel, save, reload, stale edit, failed save, service restart, and restoration of JSON inheritance')

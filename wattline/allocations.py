@@ -124,9 +124,14 @@ def allocation_state(db, id, keys):
     return dict(public,id=id,resource_revision=f'r{latest}:{digest}'),sources
 
 
-def read_allocation(history, targets):
+def read_allocation(history, targets, include_task_labels=False):
     with history.connect(read=True) as db:
-        return {id:allocation_state(db,id,keys)[0] for id,keys in targets.items()}
+        records = {id:allocation_state(db,id,keys)[0] for id,keys in targets.items()}
+        if include_task_labels and any(record['task_ids'] for record in records.values()):
+            titles = dict(db.execute('SELECT id,title FROM work_tasks'))
+            for record in records.values():
+                record['task_labels'] = [titles[id] for id in record['task_ids'] if id in titles]
+        return records
 
 
 def _exists(db, table, ids):

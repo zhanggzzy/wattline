@@ -11,6 +11,7 @@ from .assignment_history import (
     apply_resource_assignees, apply_resource_clusters, apply_resource_room, cluster_state, now_ms, record_change,
     refresh_person_history,
 )
+from .config import INHERITABLE_MACHINE_FIELDS
 from .groups import GROUP_BUCKET_MS, compute_key, storage_key, unlink_resource
 from .history_cold import export_cold, prune_cold, sync_directory
 from .history_schema import pack_batch, prepare_schema
@@ -239,7 +240,7 @@ class History:
             db.execute('BEGIN IMMEDIATE')
             at, key = self.clock(), compute_key(identity)
             values = json.loads(settings)
-            omitted = {'idle_memory_tolerance_mib', 'configuration_cluster_id'} - values.keys()
+            omitted = INHERITABLE_MACHINE_FIELDS - values.keys()
             if omitted:
                 # Preserve omitted settings, including an explicitly stored null.
                 row = db.execute('SELECT settings FROM machine_settings WHERE machine=?', (identity,)).fetchone()

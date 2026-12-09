@@ -296,6 +296,7 @@ const navShapes = {
   alerts: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5"/><circle cx="12" cy="16" r="0.9" fill="currentColor" stroke="none"/>',
   schedule: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M8 2.5v3.5M16 2.5v3.5M3.5 9.5h17M8.5 13.5h3M12.5 16.5h4"/>',
   allocate: '<rect x="3.5" y="4" width="10.5" height="9" rx="1.5"/><rect x="10" y="11" width="10.5" height="9" rx="1.5" stroke-dasharray="2.5 2"/>',
+  people: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 4 5v1"/>',
   manage: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="1.8" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="11" cy="17" r="1.8" fill="currentColor" stroke="none"/>',
 };
 function navGlyph(kind) {
@@ -311,7 +312,9 @@ function navigation(hosts, host) {
     ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-allocate aria-label="${t('allocation_canvas')}" title="${t('allocation_canvas')}"
       ${state.page === 'allocate' ? 'aria-current="page"' : ''}>${navGlyph('allocate')}<strong>${t('allocation_canvas')}</strong></button>` : ''}
     ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-manage aria-label="${t('group_management')}" title="${t('group_management')}"
-      ${state.page === 'manage' ? 'aria-current="page"' : ''}>${navGlyph('manage')}<strong>${t('group_management')}</strong></button>` : ''}`;
+      ${state.page === 'manage' ? 'aria-current="page"' : ''}>${navGlyph('manage')}<strong>${t('group_management')}</strong></button>` : ''}
+    ${groupedOverview() ? `<button type="button" class="rail-nav" data-workspace-people aria-label="${t('people_directory')}" title="${t('people_directory')}"
+      ${state.page === 'people' ? 'aria-current="page"' : ''}>${navGlyph('people')}<strong>${t('people_directory')}</strong></button>` : ''}`;
   railMachines(hosts, host);
   byId('breadcrumb').innerHTML = state.page === 'alerts'
     ? `<button type="button" data-overview class="crumb-button">${t('overview')}</button><span aria-hidden="true">›</span><strong>${t('alerts_center')}</strong>`
@@ -355,12 +358,14 @@ function renderPage(force = false) {
         checks(node), reason(node), model.kind, model.names, node.target_os, node.gpu_inventory_complete,
         state.page === 'allocate' ? node.resource_revision : null];
     }),
+    state.page === 'people' ? state.snapshot?.people : null,
     state.historySource, host?.reading_source_id,
     machineMetrics(host)?.cpu_source_id, machineMetrics(host)?.memory_source_id,
-    machineMetrics(host)?.cpu_scope, machineMetrics(host)?.memory_scope,
+    machineMetrics(host)?.cpu_scope, machineMetrics(host)?.memory_scope, machineMetrics(host)?.cpu_count,
     host?.sources?.map(source => [source.id,source.name,source.address,source.scope,source.container_id]),
     host?.devices, host?.metrics?.gpus?.map(processShape),
-    host?.metrics?.driver_version, unlimitedMemory(host)]);
+    host?.metrics?.driver_version, host?.metrics?.system_identity, host?.task_labels,
+    host?.machine_description, host?.connection_address, unlimitedMemory(host)]);
   if (!force && shape === layoutKey) return;
   layoutKey = shape;
   const focused = document.activeElement;
@@ -389,7 +394,7 @@ function renderPage(force = false) {
   document.body.classList.toggle('trends-focused', state.focused);
   const group = detailGroup();
   content.innerHTML = state.focused ? focusPage(host, device) : state.page === 'alerts' ? alertCenter()
-    : state.page === 'allocate' ? allocationPage() : state.page === 'schedule' ? schedulePage() : state.page === 'manage' ? managementPage() : state.page === 'group' && group ? groupDetailPage(group,state.group.kind)
+    : state.page === 'allocate' ? allocationPage() : state.page === 'schedule' ? schedulePage() : state.page === 'people' ? peoplePage() : state.page === 'manage' ? managementPage() : state.page === 'group' && group ? groupDetailPage(group,state.group.kind)
     : state.archive && host ? archivePage(host)
     : host?.storage_kind ? storagePage(host) : host ? hostPage(host, device) : groupedOverview() ? workspaceOverview() : overviewPage(hosts);
   const sources = content.querySelector('.machine-sources');
@@ -845,21 +850,46 @@ function machineSourceList(host) {
     }).join('')}</ul></details>`;
 }
 
-function sshEvidenceContent(host) {
-  const evidence = host.ssh_evidence ?? {state:'disabled'};
-  const items = evidence.events ?? [];
-  const messages = {disabled:'ssh_evidence_disabled', unavailable:'ssh_evidence_unavailable',
-    empty:'ssh_evidence_empty', observed:'ssh_evidence_observed'};
-  const labels = {login:'ssh_event_login', logout:'ssh_event_logout'};
-  return `<div class="panel-head"><h2>${t('ssh_evidence')}</h2></div><div class="panel-body"><p>${t(messages[evidence.state])}</p>` +
-    (items.length ? `<ul>${items.map(event => {
-      const noLaterLogout = event.kind === 'login' && !items.some(other =>
-        other.account === event.account && other.kind === 'logout' && other.at >= event.at);
-      return `<li><b>${escape(event.account)}</b> · ${t(labels[event.kind])} · ${escape(time(event.at))}${noLaterLogout ? ' · '+t('ssh_no_logout') : ''}</li>`;
-    }).join('')}</ul>` : '') + '</div>';
+function assigneeMetadata(host) {
+  const people = host.assignment_mode === 'shared' ? [t('shared_user')]
+    : host.assigned_users?.map(person => person.name) ?? [];
+  if (!people.length) return '';
+  return `<div class="machine-assignees"><span>${t('assignees_value',{names:''}).trim()}</span>
+    <ul class="assignee-chips">${people.map(name => `<li class="person-chip">${chipName(name)}</li>`).join('')}</ul></div>`;
 }
-function sshEvidenceCard(host) {
-  return `<section id="ssh-evidence" class="panel resource-panel ssh-evidence">${sshEvidenceContent(host)}</section>`;
+
+function metadataChip(label, value) {
+  return `<li class="person-chip"><span>${escape(label)}</span> <strong>${escape(value ?? '—')}</strong></li>`;
+}
+
+function gpuSpecs(host) {
+  const devices = host.devices ?? [];
+  const complete = (host.gpu_inventory_complete ?? host.metrics?.gpu_inventory_complete) === true
+    && (host.expected_gpu_count == null || host.expected_gpu_count === devices.length);
+  const models = [...new Set(devices.map(gpu => gpu.name?.trim() || t('unknown_gpu_model')))];
+  const vramKnown = complete && devices.length && devices.every(gpu => Number.isFinite(gpu.memory_total_mib) && gpu.memory_total_mib > 0);
+  return {
+    models:models.length ? new Intl.ListFormat(i18n.locale).format(models) : '—',
+    count:complete ? i18n.number(devices.length) : devices.length ? t('observed_device_count',{count:devices.length}) : '—',
+    memory:vramKnown ? fmt(vram(devices.reduce((sum,gpu) => sum + gpu.memory_total_mib,0)),' GiB',1) : '—',
+  };
+}
+
+function readingCard(kind, label, rows) {
+  return `<section class="panel machine-reading" id="machine-reading-${kind}" aria-labelledby="machine-reading-${kind}-title">
+    <div class="panel-head"><h2 id="machine-reading-${kind}-title">${label}</h2></div>
+    <dl class="panel-body reading-values">${rows.map(([label,value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>
+  </section>`;
+}
+
+function networkContent(network) {
+  if (!network?.interfaces?.length) return `<p class="empty">${t('network_unavailable')}</p>`;
+  const rate = bytes => bytes >= 1024 ** 2 ? fmt(bytes/1024 ** 2,' MiB/s',2)
+    : bytes >= 1024 ? fmt(bytes/1024,' KiB/s',2) : fmt(bytes,' B/s',2);
+  return `<p class="network-scope">${escape(t('network_window',{seconds:
+    i18n.number(network.sample_seconds,{maximumSignificantDigits:4})}))}</p>
+    ${basicTable([t('network_interface'),t('network_receive'),t('network_send')],network.interfaces.map(item =>
+      [escape(item.name),rate(item.rx_bytes_per_second),rate(item.tx_bytes_per_second)]))}`;
 }
 
 function hostPage(host, device) {
@@ -870,38 +900,62 @@ function hostPage(host, device) {
   const resources = machineMetrics(host);
   const cpuContainer = (resources?.cpu_scope ?? host.scope) === 'container';
   const memoryContainer = (resources?.memory_scope ?? host.scope) === 'container';
-  const showCpu = active.includes('cpu') || resources?.cpu_percent != null;
-  const showMemory = active.includes('memory') || resources?.memory_percent != null || unlimited;
   const containerSource = container ? sourceLabel(sourceForId(host,host.reading_source_id)) : '';
-  return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('machine')}</p>${heading(host.name,statusBadge)}
-    <p><span class="mono">${escape(host.address)}</span> ${host.hardware_kind ? ` · ${hardwareLabel(host.hardware_kind)}` : ''} · ${host.mode==='ssh' ? 'SSH' : t('local')}
-    ${windowsHost(host) ? ' · Windows' : ''}${container ? t('container_scope_m077') : ''}${device ? ' · '+escape(device.name || 'NVIDIA GPU') : ''}</p>
-    ${assigneeSummary(host)}${deviceGroupLinks(host)}</div>
+  const identity = host.metrics?.system_identity ?? {};
+  const hostname = identity.hostname || host.name;
+  const address = host.connection_address ?? host.address;
+  const model = identity.model || host.machine_description;
+  const gpu = host.hardware_kind !== 'cpu' && (host.require_gpu || active.includes('gpu') || host.devices?.length || host.hardware_kind === 'gpu');
+  const specs = gpu ? gpuSpecs(host) : null;
+  const cpuCount = cpuContainer ? t('container_cpu_capacity') : t('logical_cpus');
+  const load = !cpuContainer && !windowsHost(host) ? [[t('1_minute_load'),field('load')]] : [];
+  const rootDisk = !container ? [[t('system_disk_available'),field('disk')],[t('system_disk_capacity'),field('disk-total')],[t('uptime'),field('uptime')]] : [];
+  return `<section class="page-title machine-title"><div><p class="eyebrow">WATTLINE / ${t('machine')}</p>${heading(hostname,statusBadge)}
+    <p class="machine-identity-line"><span class="mono">${escape(address)}</span> · ${escape(t(
+      !identity.model && model ? 'registered_machine_description' : 'machine_model'))} ${escape(model || '—')}</p>
+    ${device ? `<p>${escape(device.name || 'NVIDIA GPU')}</p>` : ''}
+    <ul class="assignee-chips machine-metadata">
+      ${identity.hostname && host.name !== hostname ? metadataChip(t('display_alias'),host.name) : ''}
+      ${metadataChip(t('resource_kind'),hardwareLabel(host.hardware_kind))}
+      ${metadataChip(t('target_operating_system'),windowsHost(host) ? 'Windows' : 'Linux')}
+      ${metadataChip(cpuCount,hostField(resources?.cpu_count))}
+      ${metadataChip(t('cpu_architecture'),identity.cpu_architecture)}
+      ${specs ? metadataChip(t('gpu_models'),specs.models)+metadataChip(t('gpu_count'),specs.count)
+        +metadataChip(t('gpu_total_vram'),specs.memory) : ''}
+    </ul>
+    ${assigneeMetadata(host)}
+    ${host.task_labels?.length ? `<ul class="assignee-chips machine-metadata">${host.task_labels.map(
+      label => metadataChip(t('task_label'),label)).join('')}</ul>` : ''}
+    ${deviceGroupLinks(host)}</div>
     <div class="title-actions"><span class="time">${t('last_valid_sample')} ${field('host-time')}</span>
     <button type="button" class="control" data-configure-machine ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button></div></section>
     ${typedResources() ? deviceAlerts(host) : ''}
-    ${!device ? machineSourceList(host)+sshEvidenceCard(host) : ''}
+    ${!device ? machineSourceList(host) : ''}
     ${container ? `<p class="message scope-note"><strong>${t('container_scope')}${containerSource ? ' · '+escape(containerSource) : ''}</strong>
       ${active.includes('gpu') ? t('container_gpu_scope_note') : ''}</p>` : ''}
     ${host.reason || host.warnings?.length ? '<p class="message">'+escape(reason(host))+'</p>' : ''}
-    <section class="metrics" aria-label="${t('live_machine_resources')}" ${showCpu || showMemory || active.includes('gpu') ? '' : 'hidden'}>
-      ${active.includes('gpu') ? metricTile(device ? t('gpu_device_utilization',{index:device.index}) : t('average_gpu_utilization'),'card-gpu','%','≋',
-        device ? field('selected-gpu-memory') : t('only_devices_reporting_utilization')) : ''}
-      ${active.includes('gpu') ? metricTile(device ? t('gpu_device_power',{index:device.index}) : container ? t('visible_gpu_power') : t('total_gpu_power'),'card-power','W','⌁',
-        device ? field('selected-gpu-limit') : container ? t('total_power_of_devices_visible_to_container') : t('calculated_when_device_power_modes_agree')) : ''}
-      ${showCpu ? metricTile(t('cpu'),'card-cpu','%','◉',cpuContainer ? t('share_of_container_cpu_capacity') : t('machine_logical_cpus')) : ''}
-      ${showMemory ? metricTile(t('memory'),'card-memory',unlimited ? 'GiB' : '%','▤',field('memory-detail')) : ''}
-      ${host.hardware_kind === 'cpu' ? metricTile(t('1_minute_load'),'load','','⌁',field('cpu-detail')) +
-        metricTile(t('system_disk_available'),'disk','','▥',field('uptime')) : ''}
-    </section>
-    ${host.metrics && (host.metrics.driver_version || showCpu || showMemory || (!container && active.includes('system'))) ? `<div class="panel facts" aria-label="${t('additional_resource_metrics')}">
-      ${showCpu ? `<span>${cpuContainer ? t('container_cpu_capacity') : t('logical_cpus')} <strong>${field('cores')}</strong></span>` : ''}
-      ${!cpuContainer && !windowsHost(host) && showCpu ? `<span>${t('1_minute_load')} <strong>${field('load')}</strong></span>` : ''}
-      ${!container && active.includes('system') ? `<span>${t('system_disk_available')} <strong>${field('disk')}</strong></span><span>${t('uptime')} <strong>${field('uptime')}</strong></span>` : ''}
-      ${showMemory && !unlimited ? `<span>${memoryContainer ? t('memory_limit_headroom') : t('memory_available')} <strong>${field('available')}</strong></span>` : ''}
-      ${host.metrics.driver_version ? `<span>${t('nvidia_driver')} <strong>`+escape(host.metrics.driver_version)+'</strong></span>' : ''}</div>` : ''}
+    <div class="machine-resource-cards">
+      ${readingCard('cpu',t('cpu'),[
+        [cpuContainer ? t('share_of_container_cpu_capacity') : t('cpu_usage'),field('card-cpu')],
+        [cpuCount,field('cores')],[t('cpu_architecture'),escape(identity.cpu_architecture ?? '—')],...load])}
+      ${specs ? readingCard('gpu','GPU',[
+        [t('gpu_models'),escape(specs.models)],[t('gpu_count'),escape(specs.count)],[t('gpu_total_vram'),escape(specs.memory)],
+        [device ? t('gpu_device_utilization',{index:device.index}) : t('average_gpu_utilization'),field('card-gpu')],
+        [device ? t('gpu_device_power',{index:device.index}) : container ? t('visible_gpu_power') : t('total_gpu_power'),field('card-power')],
+        ...(device ? [[t('vram_used_total'),field('selected-gpu-memory')],[t('current_power_limit'),field('selected-gpu-limit')]] : []),
+        [t('nvidia_driver'),escape(host.metrics?.driver_version ?? '—')]]) : ''}
+      ${readingCard('memory',t('memory'),[
+        [unlimited ? t('memory_used') : t('memory_usage'),field('card-memory')],
+        [t('memory_capacity_usage'),field('memory-detail')],
+        ...(!unlimited ? [[memoryContainer ? t('memory_limit_headroom') : t('memory_available'),field('available')]] : [])])}
+      ${readingCard('storage',t('storage_resource'),rootDisk.length ? rootDisk : [[t('system_disk_available'),'—']])}
+    </div>
+    ${!device ? `<section class="panel resource-panel machine-network" aria-labelledby="network-title"><div class="panel-head"><h2 id="network-title">${t('network_throughput')}</h2></div>
+      <div id="network-reading"></div></section>` : ''}
     <div class="column details-layout">${chartPanel(host,device)}${host.hardware_kind === 'cpu' ? '' : hardwareTable(host)}</div>`;
 }
+
+const hostField = count => fmt(count,'',Number.isInteger(count) ? 0 : 2);
 
 function hardwareTable(host) {
   const active = checks(host);
@@ -1061,6 +1115,9 @@ function paint() {
   sync.textContent = state.syncFailed ? t('sync_interrupted') : state.snapshot ? t('auto_updating') : t('waiting_for_data');
   sync.className = 'status ' + (state.syncFailed ? 'warning' : state.snapshot ? 'normal' : 'stale');
   byId('clock').textContent = state.snapshot ? t('synced_time',{time:time(state.snapshot.server_time)}) : '';
+  const version = byId('product-version');
+  version.hidden = !state.snapshot?.product_version;
+  version.textContent = state.snapshot?.product_version ? 'Wattline v'+state.snapshot.product_version : '';
   const banner = byId('sync-error');
   const warnings = [];
   if (state.syncFailed) warnings.push(t('monitoring_service_unavailable_retrying'));
@@ -1071,8 +1128,11 @@ function paint() {
   banner.hidden = warnings.length === 0;
   banner.textContent = warnings.join(' · ');
 
-  const evidence = byId('ssh-evidence');
-  if (evidence && host) evidence.innerHTML = sshEvidenceContent(host);
+  const network = byId('network-reading');
+  if (network && host) {
+    const content = networkContent(host.metrics?.network_throughput);
+    if (network.innerHTML !== content) network.innerHTML = content;
+  }
   const values = {};
   const scales = {};
   if (host) {
@@ -1081,20 +1141,19 @@ function paint() {
     const gpu = selected ? currentDevice(host,selected) : undefined;
     const resources = machineMetrics(host);
     const memory = resources?.memory;
-    const cpuContainer = (resources?.cpu_scope ?? host.scope) === 'container';
     const memoryContainer = (resources?.memory_scope ?? host.scope) === 'container';
-    values['card-gpu'] = fmt(selected ? gpu?.utilization_percent : metrics?.gpu_percent);
-    values['card-power'] = fmt(selected ? gpu?.power_w : metrics?.gpu_power_w);
+    values['card-gpu'] = fmt(selected ? gpu?.utilization_percent : metrics?.gpu_percent,'%');
+    values['card-power'] = fmt(selected ? gpu?.power_w : metrics?.gpu_power_w,' W');
     values['selected-gpu-memory'] = gpu ? fmt(vram(gpu.memory_used_mib),'',1)+' / '+fmt(vram(gpu.memory_total_mib),' GiB',1) : t('no_current_reading');
-    values['selected-gpu-limit'] = t('current_power_limit_m146')+fmt(gpu?.power_limit_w,' W');
-    values['card-cpu'] = fmt(resources?.cpu_percent);
-    values['card-memory'] = unlimitedMemory(host) ? fmt(gib(memory.used_bytes),'',1) : fmt(resources?.memory_percent);
+    values['selected-gpu-limit'] = fmt(gpu?.power_limit_w,' W');
+    values['card-cpu'] = fmt(resources?.cpu_percent,'%');
+    values['card-memory'] = unlimitedMemory(host) ? fmt(gib(memory.used_bytes),' GiB',1) : fmt(resources?.memory_percent,'%');
     values['host-time'] = time(host.last_success_at);
-    values['cores'] = fmt(resources?.cpu_count,t('cores'),Number.isInteger(resources?.cpu_count) ? 0 : 2);
+    values['cores'] = hostField(resources?.cpu_count);
     values['load'] = fmt(resources?.load_average?.[0],'',2);
-    values['cpu-detail'] = cpuContainer ? t('container_scope') : values['cores'];
     const disk = metrics?.root_disk;
     values['disk'] = (disk?.volume ? disk.volume + ' · ' : '') + fmt(gib(disk?.available_bytes),' GiB',1);
+    values['disk-total'] = fmt(gib(disk?.total_bytes),' GiB',1);
     values['available'] = fmt(gib(memory?.available_bytes),' GiB',1);
     values['uptime'] = uptime(metrics?.uptime_seconds);
     values['memory-detail'] = memory?.total_bytes != null
@@ -1765,6 +1824,7 @@ function openMachineDialog(host) {
   const fields = machineForm.elements;
   fields.host.disabled = fields.ssh_user.disabled = fields.target_os.disabled = !!host;
   fields.alias.value = host?.alias ?? '';
+  fields.machine_description.value = fields.machine_description.defaultValue = host?.machine_description ?? '';
   fields.alias.placeholder = host?.default_name ?? t('leave_blank_for_default_name');
   fields.interval_seconds.value = host?.interval_seconds ?? state.snapshot.period_ms / 1000;
   const local = host?.mode === 'local';
@@ -1874,6 +1934,10 @@ machineForm.addEventListener('submit', async event => {
     interval_seconds:Number(fields.get('interval_seconds')),
     checks:fields.getAll('checks'),
   };
+  const description = machineForm.elements.machine_description;
+  if (!storage && description.value !== description.defaultValue) {
+    settings.machine_description = description.value.trim() || null;
+  }
   if (fields.has('ssh_connect_timeout_seconds')) {
     settings.ssh_connect_timeout_seconds = Number(fields.get('ssh_connect_timeout_seconds'));
   }

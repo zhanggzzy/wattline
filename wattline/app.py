@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from .access import archive_client, authorize_direct, authorize_server
 from .allocations import AllocationBatch, AllocationConflict, AllocationReference, TaskNote
 from .collector import CollectionError
@@ -70,7 +71,7 @@ def create_app(config, *, monitor=None):
         finally:
             await service.close()
 
-    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.mount('/static', StaticFiles(directory=STATIC), name='static')
 
     @app.exception_handler(RequestValidationError)
@@ -129,6 +130,7 @@ def create_app(config, *, monitor=None):
         if config.ssh_login_feeds:
             for machine in snapshot['machines']:
                 machine['ssh_evidence'] = await ssh_evidence(machine)
+        snapshot['product_version'] = app.version
         return await snapshot_alerts(snapshot)
 
     async def ssh_evidence(machine):

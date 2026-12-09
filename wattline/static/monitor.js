@@ -1650,6 +1650,101 @@ function updateMachineConfiguration(host) {
     : assignees.length ? new Intl.ListFormat(i18n.locale).format(assignees) : t('unassigned');
 }
 
+const managedVerify = byId('managed-ssh-verify');
+const managedConfirm = byId('managed-ssh-confirm');
+const managedPassword = byId('managed-ssh-password');
+const keyErrorCodes = new Set([
+  'managed_ssh_invalid', 'managed_ssh_unavailable', 'managed_ssh_host_unreachable', 'managed_ssh_host_changed',
+  'managed_ssh_confirmation_expired', 'managed_ssh_confirmation_required', 'managed_ssh_tools_unavailable',
+  'managed_ssh_login_rejected', 'managed_ssh_login_unavailable', 'managed_ssh_install',
+  'managed_ssh_key_login', 'managed_ssh_sample', 'managed_ssh_save', 'managed_ssh_conflict',
+]);
+let managedKey = null;
+let managedEpoch = 0;
+
+function managedEnrollment() {
+  const fields = machineForm.elements;
+  return !machineForm.dataset.machine && fields.hardware_kind.value !== 'storage'
+    && fields.target_os.value === 'linux' && fields.ssh_auth_mode.value === 'managed';
+}
+
+function refreshManagedEnrollment() {
+  const fields = machineForm.elements;
+  const active = managedEnrollment();
+  byId('ssh-auth-mode-field').hidden = Boolean(machineForm.dataset.machine) || fields.target_os.value !== 'linux';
+  fields.ssh_auth_mode.disabled = byId('ssh-auth-mode-field').hidden;
+  byId('external-ssh-help').hidden = byId('ssh-user-optional').hidden = active;
+  fields.ssh_user.required = active;
+  if (active) fields.ssh_user.setAttribute('aria-describedby', 'managed-ssh-account');
+  else fields.ssh_user.removeAttribute('aria-describedby');
+  byId('managed-ssh-fields').hidden = !active;
+  byId('managed-ssh-key').hidden = !active || !managedKey;
+  byId('managed-ssh-check').hidden = !managedKey || managedKey.trusted;
+  byId('managed-ssh-trusted').hidden = !managedKey?.trusted;
+  const accept = active && managedKey && (managedKey.trusted || managedConfirm.checked);
+  byId('managed-ssh-password-field').hidden = managedPassword.disabled = !accept;
+  managedPassword.required = Boolean(accept);
+  if (!accept) managedPassword.value = '';
+}
+
+function clearManagedEnrollment() {
+  managedEpoch++;
+  managedKey = null;
+  managedConfirm.checked = false;
+  managedPassword.value = '';
+  managedVerify.disabled = false;
+  setButtonLabel(managedVerify, 'managed_ssh_verify');
+  byId('managed-ssh-fingerprint').textContent = '';
+  refreshManagedEnrollment();
+}
+
+function managedMessage(detail, submitted = false) {
+  const known = keyErrorCodes.has(detail?.code);
+  let message = t(known ? detail.code : 'could_not_save_please_retry_later');
+  if (detail?.may_leave_key || (!known && submitted)) message += ' ' + t('managed_ssh_target_may_keep_key');
+  if (detail?.local_trust_may_remain) message += ' ' + t('managed_ssh_local_trust_may_remain');
+  return message;
+}
+
+for (const field of ['host','ssh_user','ssh_connect_timeout_seconds','target_os','ssh_auth_mode','hardware_kind']) {
+  machineForm.elements[field].addEventListener('input', clearManagedEnrollment);
+}
+managedConfirm.addEventListener('change', refreshManagedEnrollment);
+managedVerify.addEventListener('click', async () => {
+  if (!managedEnrollment() || managedVerify.disabled) return;
+  const {host, ssh_user, ssh_connect_timeout_seconds} = machineForm.elements;
+  if (![host, ssh_user, ssh_connect_timeout_seconds].every(input => input.reportValidity())) return;
+  clearManagedEnrollment();
+  const epoch = managedEpoch;
+  managedVerify.disabled = true;
+  machineError.hidden = true;
+  setButtonLabel(managedVerify, 'verifying_connection');
+  try {
+    const response = await fetch('/api/machines/managed-ssh/host-key', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({host:host.value.trim(), ssh_user:ssh_user.value.trim(),
+        ssh_connect_timeout_seconds:Number(ssh_connect_timeout_seconds.value)}),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (epoch !== managedEpoch || !machineDialog.open) return;
+    if (!response.ok || !result.host_key_token) throw new Error(managedMessage(result.detail));
+    managedKey = result;
+    byId('managed-ssh-fingerprint').textContent = `${result.host} · ${result.kind} · ${result.fingerprint}`;
+    refreshManagedEnrollment();
+    (result.trusted ? managedPassword : managedConfirm).focus();
+  } catch (error) {
+    if (epoch !== managedEpoch || !machineDialog.open) return;
+    machineError.textContent = error instanceof Error && error.name !== 'TypeError'
+      ? error.message : t('managed_ssh_host_unreachable');
+    machineError.hidden = false;
+  } finally {
+    if (epoch === managedEpoch) {
+      managedVerify.disabled = false;
+      setButtonLabel(managedVerify, 'managed_ssh_verify');
+    }
+  }
+});
+
 function openMachineDialog(host) {
   machineForm.reset();
   machineForm.dataset.machine = host?.id ?? '';
@@ -1707,6 +1802,7 @@ function openMachineDialog(host) {
   registrationSelection = new Set();
   renderRegistrationOptions();
   updateResourceForm();
+  clearManagedEnrollment();
   machineError.hidden = true;
   machineDialog.showModal();
   (host?.storage_kind ? fields.storage_name : host ? fields.alias : fields.host).focus();
@@ -1740,6 +1836,7 @@ machineDialog.addEventListener('cancel', event => {
   if (machineSave.disabled) event.preventDefault();
 });
 machineDialog.addEventListener('close', () => {
+  clearManagedEnrollment();
   renderPage();
   paint();
 });
@@ -1747,6 +1844,13 @@ machineForm.addEventListener('submit', async event => {
   event.preventDefault();
   if (machineSave.disabled) return;
   const id = machineForm.dataset.machine;
+  const managed = managedEnrollment();
+  if (managed && (!managedKey || (!managedKey.trusted && !managedConfirm.checked))) {
+    machineError.textContent = t('managed_ssh_confirmation_required');
+    machineError.hidden = false;
+    (managedKey ? managedConfirm : managedVerify).focus();
+    return;
+  }
   const fields = new FormData(machineForm);
   const storage = machineForm.elements.hardware_kind.value === 'storage';
   const settings = storage ? {
@@ -1789,14 +1893,19 @@ machineForm.addEventListener('submit', async event => {
   setButtonLabel(machineSave, id || storage ? 'saving' : 'verifying_connection');
   machineError.hidden = true;
   try {
-    const path = storage ? id ? '/api/storage/'+encodeURIComponent(id) : '/api/storage'
+    const path = managed ? '/api/machines/managed-ssh' : storage ? id ? '/api/storage/'+encodeURIComponent(id) : '/api/storage'
       : id ? '/api/machines/'+encodeURIComponent(id)+'/settings' : '/api/machines';
-    const response = await fetch(path, {
-      method:id ? 'PUT' : 'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(settings),
+    const pending = fetch(path, {
+      method:id ? 'PUT' : 'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(managed ? {...settings, host_key_token:managedKey.host_key_token,
+        confirmed:managedConfirm.checked, password:managedPassword.value} : settings),
     });
+    if (managed) clearManagedEnrollment();
+    const response = await pending;
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const detail = result.detail === 'configuration_cluster_ineligible' ? t(result.detail)
+      const detail = managed ? managedMessage(result.detail, true)
+        : result.detail === 'configuration_cluster_ineligible' ? t(result.detail)
         : typeof result.detail === 'string' ? t('could_not_save_please_retry_later')+' '+alertEvidence(result.detail)
         : response.status === 422 ? t('check_the_address_username_and_monitoring_settings') : t('could_not_save_please_retry_later');
       throw new Error(detail);
@@ -1822,7 +1931,7 @@ machineForm.addEventListener('submit', async event => {
     }
   } catch (error) {
     machineError.textContent = error instanceof Error && error.name !== 'TypeError'
-      ? error.message : t('could_not_save_please_retry_later');
+      ? error.message : managed ? managedMessage(null, true) : t('could_not_save_please_retry_later');
     machineError.hidden = false;
   } finally {
     machineSave.disabled = machineCancel.disabled = machineFields.disabled = false;
@@ -2103,6 +2212,10 @@ function openRemoveDialog(host) {
   setButtonLabel(byId('remove-title').querySelector('span'), grouped ? 'remove_source_title' : 'remove_node_m193');
   setButtonLabel(byId('remove-description').querySelector('span'), grouped ? 'remove_source_description' :
     'stops_monitoring_and_deletes_this_node_s_configuration_and_all_mo');
+  const managed = host.ssh_auth_mode === 'managed';
+  byId('managed-ssh-remove-note').hidden = !managed;
+  removeDialog.setAttribute('aria-describedby', managed
+    ? 'remove-description managed-ssh-remove-note' : 'remove-description');
   byId('remove-name').textContent = host.name;
   byId('remove-address').textContent = host.address === host.name ? '' : host.address;
   removeError.hidden = true;

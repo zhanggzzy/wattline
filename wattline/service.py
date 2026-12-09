@@ -19,8 +19,9 @@ from .groups import compute_key, group_history_data, storage_key, summarize_reso
 from .history import DAY_MS, GPU_FIELDS, History, HistoryInUse, MAX_POINTS, WARM_HOURS, WARM_MS, downsample
 from .machine_views import SCOPED_METRICS, SourceObservation, machine_resource_metrics, preferred_observation
 from .resources import StorageAdapter, StorageObservation
+from .managed_ssh import EnrollmentError, ManagedSSH, canonical_host
 from .schedule import read_schedule, window
-from .transport import PollingSSH
+from .transport import PollingSSH, TransportError
 
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,11 @@ async def wait_for_work(work):
 
 async def offload(fn, *args):
     return await wait_for_work(asyncio.create_task(asyncio.to_thread(fn,*args)))
+
+
+def has_usable_metrics(data):
+    return any(data.get(field) is not None for field in ('cpu_count','memory','uptime_seconds','root_disk')) or bool(
+        data.get('load_average') or data.get('gpus') or data.get('gpu_inventory_empty'))
 
 
 def avg(values):
@@ -107,7 +113,9 @@ class Monitor:
         self.clock = clock
         self.sleep = sleep
         self.monotonic = monotonic or time.monotonic
-        self.collector = collector if collector is not None else Collector(config)
+        self.managed_ssh = collector.managed_ssh if isinstance(collector, Collector) else ManagedSSH(config.data_dir)
+        self.collector = collector if collector is not None else Collector(config, managed_ssh=self.managed_ssh)
+        self.managed_enrollments = set()
         self.history = History(config.data_dir, clock=clock)
         self.history_ok = False
         self.archive_ok = True
@@ -215,6 +223,10 @@ class Monitor:
             self.start_storage_sampler(id)
 
     async def start(self):
+        try:
+            await self.managed_ssh.initialize()
+        except (OSError, ValueError, asyncio.TimeoutError, TransportError):
+            log.warning('Managed SSH unavailable: check the dedicated key pair and host trust in the data directory')
         try:
             await self.load_registry()
         except IncompatibleSchema:
@@ -680,10 +692,12 @@ class Monitor:
         if any((machine.ssh_alias, machine.ssh_user) == (host, user) for machine in self.machines.values()):
             raise CollectionError('conflict', '这台机器已经登记，可在机器详情页修改配置')
 
-    async def verify_disambiguation_key(self, host, user, timeout, machine_id, target_os):
+    async def verify_disambiguation_key(self, host, user, timeout, machine_id, target_os, *, managed=False):
         try:
             async with self.slots:
-                observed = await self.collector.identify(host, user, timeout, canonical_key=True, target_os=target_os)
+                options = {'managed':True} if managed else {}
+                observed = await self.collector.identify(host, user, timeout, canonical_key=True,
+                                                         target_os=target_os, **options)
         except CollectionError as error:
             raise CollectionError('conflict', f'{host} 的 SSH 主机密钥暂时无法复核') from error
         if observed.machine_id != machine_id or not observed.ssh_host_key:
@@ -705,7 +719,8 @@ class Monitor:
             key = self.ssh_pins.get(node.history_key)
             if key is None:
                 key = await self.verify_disambiguation_key(
-                    node.ssh_alias, node.ssh_user, node.connect_timeout, identity.machine_id, node.target_os)
+                    node.ssh_alias, node.ssh_user, node.connect_timeout, identity.machine_id, node.target_os,
+                    managed=node.ssh_auth_mode == 'managed')
                 pins[node.history_key] = key
             if key == new_key:
                 raise CollectionError('conflict', f'这台机器已经登记为 {self.default_name(node)}，可在机器详情页修改配置')
@@ -725,28 +740,129 @@ class Monitor:
                 request.host, request.ssh_user, request.ssh_connect_timeout_seconds, **options)
         if request.target_os == 'windows' and not identity.ssh_host_key:
             raise CollectionError('unknown', '无法核实 Windows 节点的 ED25519 SSH 主机密钥')
-        values = request.model_dump(exclude={'host', 'ssh_user', 'target_os', 'shared', 'person_id', 'person_ids'}, exclude_unset=True)
-        values.setdefault('interval_seconds', self.config.interval_seconds)
-        settings = MachineSettings.model_validate(values)
+        settings = self.registration_settings(request)
         async with self.settings_lock:
+            machine, pins = await self.prepare_registration(request, identity, settings)
+            return await self.persist_registration(request, machine, settings, pins)
+
+    def registration_settings(self, request):
+        fields = set(MachineSettings.model_fields)
+        values = request.model_dump(include=fields, exclude_unset=True)
+        values.setdefault('interval_seconds', self.config.interval_seconds)
+        return MachineSettings.model_validate(values)
+
+    async def prepare_registration(self, request, identity, settings, *, managed=False):
+        self.check_registration(request.host, request.ssh_user)
+        self.validate_people(request.assignment_ids)
+        self.check_location(settings)
+        history_id, pins = await self.resolve_collision(request, identity)
+        machine = Machine(id=uuid.uuid4().hex, name=request.host[:80], mode='ssh', ssh_alias=request.host,
+                          ssh_user=request.ssh_user, target_os=request.target_os,
+                          expected_host_id=identity.machine_id, history_id=history_id,
+                          ssh_auth_mode='managed' if managed else 'external')
+        if machine.history_key in self.pending_removals:
+            raise CollectionError('conflict', '此节点的历史归档正在清理，完成后可重新登记')
+        if request.target_os == 'windows':
+            pins[machine.history_key] = identity.ssh_host_key
+        return machine, pins
+
+    async def persist_registration(self, request, machine, settings, pins):
+        excluded = INHERITABLE_MACHINE_FIELDS.copy()
+        if machine.target_os == 'linux':
+            excluded.add('target_os')
+        if machine.ssh_auth_mode == 'external':
+            excluded.add('ssh_auth_mode')
+        registration = machine.model_dump_json(exclude=excluded)
+        return await self.save_settings(machine, settings, registration=registration, pins=pins,
+                                        assignment=(request.assignment_ids, request.shared))
+
+    async def preflight_managed(self, request):
+        if not self.registry_loaded:
+            raise EnrollmentError('managed_ssh_unavailable', status=503)
+        try:
             self.check_registration(request.host, request.ssh_user)
-            people = request.assignment_ids
-            self.validate_people(people)
+        except CollectionError as error:
+            raise EnrollmentError('managed_ssh_conflict', status=409) from error
+        async with self.slots:
+            return await self.managed_ssh.preflight(request.host, request.ssh_user,
+                                                    request.ssh_connect_timeout_seconds)
+
+    async def register_managed(self, request):
+        if not self.registry_loaded:
+            raise EnrollmentError('managed_ssh_unavailable', status=503)
+        host = canonical_host(request.host)
+        if host in self.managed_enrollments:
+            raise EnrollmentError('managed_ssh_conflict', status=409)
+        settings = self.registration_settings(request)
+        try:
+            self.check_registration(request.host, request.ssh_user)
+            self.validate_people(request.assignment_ids)
             self.check_location(settings)
-            history_id, pins = await self.resolve_collision(request, identity)
-            machine = Machine(id=uuid.uuid4().hex, name=request.host[:80], mode='ssh', ssh_alias=request.host,
-                              ssh_user=request.ssh_user, target_os=request.target_os,
-                              expected_host_id=identity.machine_id, history_id=history_id)
-            if machine.history_key in self.pending_removals:
-                raise CollectionError('conflict', '此节点的历史归档正在清理，完成后可重新登记')
-            if request.target_os == 'windows':
-                pins[machine.history_key] = identity.ssh_host_key
-            excluded = INHERITABLE_MACHINE_FIELDS.copy()
-            if machine.target_os == 'linux':
-                excluded.add('target_os')
-            registration = machine.model_dump_json(exclude=excluded)
-            return await self.save_settings(machine, settings, registration=registration, pins=pins,
-                                            assignment=(people, request.shared))
+        except CollectionError as error:
+            raise EnrollmentError('managed_ssh_conflict', status=409) from error
+        key = self.managed_ssh.consume(request.host_key_token, request.host, request.ssh_user, request.confirmed)
+        self.managed_enrollments.add(host)
+        installed = False
+        try:
+            with self.managed_ssh.request_pin(key) as home:
+                async with self.slots:
+                    await self.managed_ssh.install(home, key, request.ssh_user, request.password,
+                                                   request.ssh_connect_timeout_seconds)
+                    installed = True
+                    identity = await self.verify_managed_sample(request, key, home / 'host-key', settings)
+            async with self.settings_lock:
+                return await wait_for_work(asyncio.create_task(
+                    self.save_managed_registration(request, identity, settings, key)))
+        except (OSError, ValueError) as error:
+            raise EnrollmentError('managed_ssh_save' if installed else 'managed_ssh_unavailable',
+                                  status=503, may_leave_key=installed) from error
+        finally:
+            self.managed_enrollments.discard(host)
+
+    async def verify_managed_sample(self, request, key, trust, settings):
+        timeout = request.ssh_connect_timeout_seconds
+        transport = {'trust':trust, 'algorithms':key.algorithms}
+        try:
+            identity = await self.collector.identify(request.host, request.ssh_user, timeout,
+                                                     managed=True, **transport)
+        except CollectionError as error:
+            code = 'managed_ssh_key_login' if error.status == 'offline' else 'managed_ssh_sample'
+            raise EnrollmentError(code, status=502, may_leave_key=True) from error
+        if identity.ssh_host_key != key.fingerprint:
+            raise EnrollmentError('managed_ssh_key_login', status=502, may_leave_key=True)
+        candidate = Machine(id='enrollment', mode='ssh', ssh_alias=request.host, ssh_user=request.ssh_user,
+                            expected_host_id=identity.machine_id, ssh_auth_mode='managed')
+        candidate = self.with_settings(candidate, settings)
+        if not candidate.enabled or not candidate.active_checks:
+            candidate = candidate.model_copy(update={'enabled':True, 'checks':('cpu', 'memory', 'system')})
+        try:
+            data = await self.collector(candidate, ssh_host_key=key.fingerprint, **transport)
+        except CollectionError as error:
+            raise EnrollmentError('managed_ssh_sample', status=502, may_leave_key=True) from error
+        if data.get('host_id') != identity.machine_id or not data.get('boot_id') or not has_usable_metrics(data):
+            raise EnrollmentError('managed_ssh_sample', status=502, may_leave_key=True)
+        return identity
+
+    async def save_managed_registration(self, request, identity, settings, key):
+        try:
+            machine, pins = await self.prepare_registration(request, identity, settings, managed=True)
+            previous = self.managed_ssh.remember(key)
+        except CollectionError as error:
+            raise EnrollmentError('managed_ssh_conflict', status=409, may_leave_key=True) from error
+        except EnrollmentError as error:
+            raise EnrollmentError(error.code, status=error.status, may_leave_key=True) from error
+        try:
+            return await self.persist_registration(request, machine, settings, pins)
+        except (OSError, sqlite3.Error, CollectionError) as error:
+            local_trust_may_remain = False
+            if previous is not None:
+                try:
+                    self.managed_ssh.replace_trust(previous)
+                except OSError:
+                    local_trust_may_remain = True
+                    log.warning('Managed SSH enrollment failed and its local trust entry might remain')
+            raise EnrollmentError('managed_ssh_save', status=503, may_leave_key=True,
+                                  local_trust_may_remain=local_trust_may_remain) from error
 
     async def configure(self, id, settings):
         async with self.settings_lock:
@@ -1018,9 +1134,7 @@ class Monitor:
                 observation = SourceObservation.from_sample(data['boot_id'], self.scopes[machine.id],
                                                             data.get('container_id'), started)
                 self.source_observations[machine.id] = snapshot['source_observation'] = observation
-            if not any(data.get(field) is not None for field in ('cpu_count','memory','uptime_seconds','root_disk')) and not (
-                data.get('load_average') or data.get('gpus') or data.get('gpu_inventory_empty')
-            ):
+            if not has_usable_metrics(data):
                 if machine.target_os == 'windows' and 'gpu_inventory_complete' in data:
                     self.set_inventory(machine, [], complete=False)
                 raise CollectionError('unknown', '；'.join(data.get('warnings', [])) or '已选巡检项目暂无可读指标')
@@ -1075,7 +1189,7 @@ class Monitor:
                     **self.user_view(machine.history_key), **self.group_links(compute_key(machine.history_key)), hardware_kind=self.hardware_kind(machine),
                     configured_hardware_kind=machine.hardware_kind,
                     scope=(view.get('metrics') or {}).get('scope', self.scopes.get(machine.id)), address=machine.display_address,
-                    mode=machine.mode, target_os=machine.target_os,
+                    mode=machine.mode, target_os=machine.target_os, ssh_auth_mode=machine.ssh_auth_mode,
                     require_gpu=machine.hardware_kind != 'cpu' and
                     (machine.require_gpu or 'gpu' in machine.active_checks or bool(self.inventory.get(machine.id))),
                     expected_gpu_count=machine.expected_gpu_count if machine.hardware_kind != 'cpu' else None, gpu_inventory_complete=self.inventory_complete.get(machine.id),

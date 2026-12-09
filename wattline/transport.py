@@ -37,8 +37,25 @@ async def output_pipe(limit=65536):
             pipe.close()
 
 
-async def start_command(argv, *, stdout, stderr):
-    env = {key:value for key,value in os.environ.items() if key in ('PATH','HOME','LANG','LC_ALL','SSH_AUTH_SOCK')}
+# Both native and Compose use OpenSSH with a C locale for diagnostics.
+def isolated_env():
+    env = {key:os.environ[key] for key in ('PATH', 'HOME') if key in os.environ}
+    return dict(env, LANG='C', LC_ALL='C')
+
+
+def managed_command(argv):
+    # Managed probes always start with this explicit isolated configuration.
+    return tuple(argv[:3]) == ('ssh', '-F', '/dev/null')
+
+
+PUBLICKEY_AUTH = re.compile(rb'(?m)^(?:Authenticated to [^\r\n]+using "publickey"\.|'
+                            rb'debug1: Authentication succeeded \(publickey\)\.)')
+
+
+async def start_command(argv, *, stdout, stderr, env=None):
+    if env is None:
+        env = isolated_env() if managed_command(argv) else {
+            key:value for key,value in os.environ.items() if key in ('PATH','HOME','LANG','LC_ALL','SSH_AUTH_SOCK')}
     return await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE,
         stdout=stdout, stderr=stderr, start_new_session=True, env=env)
 
@@ -58,7 +75,7 @@ def close_stdin(process):
         process.stdin.close()
 
 
-async def command(argv, payload=b'', timeout=15, limit=1024*1024):
+async def command(argv, payload=b'', timeout=15, limit=1024*1024, *, env=None):
     async def read(stream):
         result = bytearray()
         while chunk := await stream.read(16384):
@@ -70,7 +87,7 @@ async def command(argv, payload=b'', timeout=15, limit=1024*1024):
     # Bound both output reads and the client wait. If an inherited writer
     # keeps a pipe open, the command times out and runs the cleanup below.
     async with output_pipe() as (stdout, out), output_pipe() as (stderr, err):
-        process = await start_command(argv, stdout=out, stderr=err)
+        process = await start_command(argv, stdout=out, stderr=err, **({'env':env} if env is not None else {}))
         out.close()
         err.close()
 
@@ -89,16 +106,47 @@ async def command(argv, payload=b'', timeout=15, limit=1024*1024):
             await process.wait()
 
 
+async def verify_poll_auth(stderr):
+    remaining = 128 * 1024
+    while remaining > 0:
+        line = await stderr.readline()
+        if not line:
+            break
+        if PUBLICKEY_AUTH.match(line):
+            return
+        if line.startswith((b'Authenticated to ', b'debug1: Authentication succeeded ')):
+            break
+        remaining -= len(line)
+    raise TransportError('managed SSH did not authenticate with its public key')
+
+
+async def discard_output(stderr):
+    while await stderr.read(16384):
+        pass
+
+
 @asynccontextmanager
 async def open_poll_session(argv):
     # A separate pipe keeps waiting for the SSH process independent of EOF or
     # backpressure from a stalled or oversized response.
-    async with output_pipe(POLL_RESPONSE_LIMIT) as (stdout, out):
-        process = await start_command(argv, stdout=out, stderr=asyncio.subprocess.DEVNULL)
+    async with AsyncExitStack() as resources:
+        stdout, out = await resources.enter_async_context(output_pipe(POLL_RESPONSE_LIMIT))
+        managed = managed_command(argv)
+        stderr, err = (await resources.enter_async_context(output_pipe()) if managed
+                       else (None, asyncio.subprocess.DEVNULL))
+        process = await start_command(argv, stdout=out, stderr=err)
         out.close()
+        drain = None
         try:
+            if managed:
+                err.close()
+                await verify_poll_auth(stderr)
+                drain = asyncio.create_task(discard_output(stderr))
             yield process, stdout
         finally:
+            if drain:
+                drain.cancel()
+                await asyncio.gather(drain, return_exceptions=True)
             close_stdin(process)
             try:
                 await asyncio.wait_for(process.wait(), 1)

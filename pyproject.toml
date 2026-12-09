@@ -25,6 +25,7 @@ test = [
 
 [project.scripts]
 wattline = "wattline.__main__:main"
+wattline-ssh-askpass = "wattline.ssh_askpass:main"
 
 [tool.setuptools.packages.find]
 include = ["wattline"]

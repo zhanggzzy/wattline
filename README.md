@@ -20,7 +20,39 @@ cp config.example.json config.json
 wattline --config config.json
 ~~~
 
-Open [the local workbench](http://127.0.0.1:8090/) and choose **新增机器**. Enter an IP, hostname or SSH alias and select the target operating system. Use the account that runs Wattline to set up public-key login and verify the server host key before enrollment. Windows enrollment requires a trusted ED25519 server key and pins its fingerprint.
+Open [the local workbench](http://127.0.0.1:8090/) and choose **新增机器**.
+For a supported Linux target you can let Wattline set up key-only collection
+with a one-time password. The existing SSH option accepts an IP, hostname or SSH
+alias and uses the public-key login and verified host trust of the account
+running Wattline. Windows still uses that option and requires a trusted ED25519
+server key, whose fingerprint it pins.
+
+### Enroll Linux with a Wattline-managed SSH key
+
+Enter the target IP or hostname and an authorized, low-privilege monitoring
+account. Confirm the displayed host fingerprint against a trusted source, such
+as the target console or its administrator. Only then enter the account password.
+Wattline uses it for this installation request only and does not save it.
+Successful enrollment requires a separate connection using only the instance
+key and a usable first collection. Subsequent polls do not use the password,
+host SSH aliases, personal identities or an SSH agent.
+
+Automatic setup needs OpenSSH 8.4 or newer, `ssh-copy-id`, direct access to
+Linux port 22, and an account with password access and a standard writable
+authorized-keys file. Use the existing SSH option for Windows, SSH aliases,
+custom ports or jumps, or targets that cannot use automatic setup. If the
+host key legitimately changes, verify the new fingerprint independently and
+have the operator remove the stale entry from the instance's managed
+`known_hosts` before enrolling again. Do not bypass host verification.
+
+Wattline keeps the same dedicated key and host trust in `data_dir/ssh/` across
+restarts, upgrades, and Compose container replacement. Keep the private key
+and backups restricted. The optional read-only external SSH mount remains
+independent. A failed enrollment can leave the public key on the target even
+when no node was saved. Removing a managed node only stops local monitoring and
+removes its local configuration and data. To revoke key access, remove the
+corresponding public key from the target account yourself. The managed public
+key is `data_dir/ssh/id_ed25519.pub`.
 
 The example configuration starts with an empty machine list. Machine settings and monitoring samples are stored under the configured data directory. Relative paths are resolved from the JSON configuration file. The service binds to loopback. An optional viewer_password_file enables HTTP Basic authentication for the dashboard and its API.
 
@@ -100,9 +132,10 @@ admitted and denied Tailnet devices. Tailnet policy controls who can access
 the workbench. Anyone admitted can also edit it. Never publish the backend
 or enable Funnel. See [private team deployment](docs/team-deployment.md).
 
-SSH is optional until you add machines. On the Docker host, prepare a
-directory holding only the dedicated monitoring identity, SSH config and
-verified `known_hosts` entries. Keep the directory at mode `0700` and the
+Managed Linux enrollment uses the existing writable data mount and does not
+require an SSH mount. To use the existing SSH option, prepare a directory on
+the Docker host holding only a dedicated external monitoring identity, SSH
+config and verified `known_hosts` entries. Keep the directory at mode `0700` and the
 files (including private keys) at mode `0600`. For example, prepare it with
 `sudo install -d -m 0700 -o 10001 -g 10001 wattline-local/ssh`, then use
 `sudo install -m 0600 -o 10001 -g 10001` to install each dedicated file.
@@ -175,7 +208,9 @@ To roll back, use the `backup` path from before the upgrade. Stop Wattline,
 preserve the upgraded data outside the restored directories, restore the
 snapshot with numeric ownership, and start the saved image with the old
 Compose revision. Do not run an older binary against a database upgraded by
-the newer release.
+the newer release. If managed SSH registrations were created, an older binary
+that does not recognize them requires restoration of the pre-upgrade data
+backup even though no new SQLite tables are needed.
 
 ~~~sh
 docker compose stop

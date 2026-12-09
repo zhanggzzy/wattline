@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Path as PathParameter, Query, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -20,12 +20,13 @@ from .allocations import AllocationBatch, AllocationConflict, AllocationReferenc
 from .collector import CollectionError
 from .config import (
     AliasUpdate, GlobalConfiguration, MachineAssignees, MachineId, MachineOrder, MachineRegistration,
-    MachineRemoval, MachineSettings, PersonName,
+    MachineRemoval, MachineSettings, ManagedHostPreflight, ManagedMachineRegistration, PersonName,
 )
 from .feishu import AlertNotifier, GroupBot
 from .groups import ClusterSettings, ResourceLocation, ResourceOrder, RoomSettings
 from .history import GPU_METRICS, HOST_METRICS, OVERVIEW_METRICS, WARM_HOURS
 from .resources import StorageSettings
+from .managed_ssh import EnrollmentError
 from .service import Monitor, offload
 from .schedule import MAX_EPOCH
 from .ssh_evidence import read_events
@@ -77,8 +78,11 @@ def create_app(config, *, monitor=None):
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):
+        if request.url.path in ('/api/machines/managed-ssh', '/api/machines/managed-ssh/host-key'):
+            # Do not return submitted data, context or untrusted field names.
+            return JSONResponse({'detail':{'code':'managed_ssh_invalid'}}, status_code=422)
         errors = error.errors()
-        if (config.server is not None or request.url.path == '/api/configuration'
+        if (config.server is not None or request.url.path in ('/api/configuration', '/api/machines')
                 or any(item['loc'] == ('body', 'idle_memory_tolerance_mib') for item in errors)):
             # Invalid settings can contain non-finite values that JSON cannot echo.
             error = RequestValidationError([{key: value for key, value in item.items() if key not in ('input','ctx')}
@@ -201,6 +205,21 @@ def create_app(config, *, monitor=None):
             raise HTTPException(409, str(error)) from error
         except (OSError, sqlite3.Error) as error:
             raise HTTPException(503, '机器排序暂时无法保存，请稍后重试') from error
+
+    async def managed_response(operation, body):
+        try:
+            return await operation(body)
+        except EnrollmentError as error:
+            raise HTTPException(error.status, dict(code=error.code, may_leave_key=error.may_leave_key,
+                                local_trust_may_remain=error.local_trust_may_remain)) from None
+
+    @app.post('/api/machines/managed-ssh/host-key', dependencies=[Depends(same_origin_json)])
+    async def managed_host_key(body: ManagedHostPreflight):
+        return await managed_response(service.preflight_managed, body)
+
+    @app.post('/api/machines/managed-ssh', status_code=201, dependencies=[Depends(same_origin_json)])
+    async def managed_registration(body: ManagedMachineRegistration):
+        return await managed_response(service.register_managed, body)
 
     @app.post('/api/machines', status_code=201, dependencies=[Depends(same_origin_json)])
     async def register(body: MachineRegistration):

@@ -7,6 +7,7 @@ import copy
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -109,6 +110,94 @@ def handle(route):
         return route.fulfill(json=n)
     return route.fulfill(status=422, json={"detail":"合成验证错误：地址不可达"})
 
+def check_managed_enrollment(browser):
+    """Exercise the Linux default, explicit host approval, and residual-key UI."""
+    global machines
+    machines = [node(1)]
+    page = browser.new_page(viewport={'width':440, 'height':900})
+    errors, requests = [], []
+    secret = 'disposable browser fixture'
+    fingerprint = 'SHA256:' + 'A' * 43
+    token = 'T' * 43
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.route('**/*', handle)
+
+    def managed(route):
+        body = route.request.post_data_json
+        if route.request.url.endswith('/host-key'):
+            assert 'password' not in body
+            requests.append('preflight')
+            route.fulfill(json=dict(host=body['host'], kind='ssh-ed25519', fingerprint=fingerprint,
+                                    trusted=False, host_key_token=token))
+        else:
+            assert body['confirmed'] and body['host_key_token'] == token and body['password'] == secret
+            requests.append('install')
+            if requests.count('install') == 1:
+                route.fulfill(status=503, json={'detail':{'code':'managed_ssh_save', 'may_leave_key':True}})
+            else:
+                saved = dict(node(2), name='Synthetic managed node', ssh_auth_mode='managed')
+                machines.append(saved)
+                route.fulfill(status=201, json=saved)
+
+    page.route(re.compile(r'/api/machines/managed-ssh(?:/host-key)?$'), managed)
+    page.goto('http://wattline.test')
+    page.locator('#locale-select').select_option('zh-CN')
+    page.locator('[data-add-machine]').click()
+    dialog = page.locator('#machine-dialog')
+    password = dialog.locator('#managed-ssh-password')
+    verify = dialog.locator('#managed-ssh-verify')
+    confirm = dialog.locator('#managed-ssh-confirm')
+    dialog.locator('[name=host]').fill('synthetic.invalid')
+    dialog.locator('[name=ssh_user]').fill('fixture')
+    expect(dialog.locator('[name=ssh_auth_mode]')).to_have_value('managed')
+    expect(password).to_be_hidden()
+    dialog.locator('#machine-save').click()
+    assert not requests
+    verify.click()
+    expect(dialog.locator('#managed-ssh-fingerprint')).to_contain_text(fingerprint)
+    expect(password).to_be_hidden()
+    confirm.check()
+    expect(password).to_have_attribute('autocomplete', 'off')
+    expect(dialog.locator('#managed-ssh-password-help')).to_have_text('密码仅用于本次连接，不会保存到本地')
+    password.fill(secret)
+    dialog.locator('#machine-save').click()
+    expect(dialog.locator('#machine-error')).to_contain_text('本次未登记')
+    expect(dialog.locator('#machine-error')).to_contain_text('目标机可能已保留 Wattline 公钥')
+    expect(password).to_have_value('')
+    verify.click()
+    confirm.check()
+    password.fill(secret)
+    page.keyboard.press('Escape')
+    expect(dialog).to_be_hidden()
+    expect(password).to_have_value('')
+    assert not page.evaluate('(secret) => JSON.stringify([localStorage, sessionStorage]).includes(secret)', secret)
+
+    page.locator('#locale-select').select_option('en')
+    page.locator('[data-add-machine]').click()
+    dialog.locator('[name=target_os]').select_option('windows')
+    expect(verify).to_be_hidden()
+    dialog.locator('[name=target_os]').select_option('linux')
+    dialog.locator('[name=ssh_auth_mode]').select_option('external')
+    expect(verify).to_be_hidden()
+    dialog.locator('[name=ssh_auth_mode]').select_option('managed')
+    dialog.locator('[name=host]').fill('synthetic.invalid')
+    dialog.locator('[name=ssh_user]').fill('fixture')
+    verify.click()
+    confirm.check()
+    expect(dialog.locator('#managed-ssh-password-help')).to_contain_text('not saved locally')
+    password.fill(secret)
+    dialog.locator('#machine-save').click()
+    expect(dialog).to_be_hidden()
+    expect(password).to_have_value('')
+    expect(page.locator('#page-heading')).to_contain_text('Synthetic managed node')
+    page.locator('[data-configure-machine]').click()
+    page.locator('[data-remove-machine]').click()
+    expect(page.locator('#managed-ssh-remove-note')).to_contain_text('public key stays')
+    assert not errors, errors
+    page.close()
+    print('PASS: managed SSH approval, password clearing, failure/removal notices and external/Windows form')
+
+
 def check_dialog_locales(browser):
     """Exercise real submissions, hold busy states, then switch without navigation."""
     global machines
@@ -150,6 +239,7 @@ def check_dialog_locales(browser):
                 expect(button).to_have_text(labels[source][idle_key])
                 expect(button).to_have_accessible_name(labels[source][idle_key])
                 if action == 'add':
+                    test_page.locator('[name="ssh_auth_mode"]').select_option('external')
                     test_page.locator('[name="host"]').fill('synthetic.invalid')
                 if action != 'remove':
                     test_page.locator('[name="alias"]').fill('Dialog matrix alias')
@@ -2395,6 +2485,7 @@ with sync_playwright() as p:
     expect(page.locator('#host-rows tr[data-machine-row="demo-1"] [data-label="内存"]')).to_be_visible()
     expect(page.locator('#host-rows tr[data-machine-row="demo-1"] .memory-used')).to_contain_text("48.0 GiB 已用")
     page.get_by_role("button", name="新增机器", exact=True).click()
+    page.locator('[name=ssh_auth_mode]').select_option('external')
     page.locator('[name="host"]').fill("unreachable.invalid")
     page.get_by_role("button", name="保存", exact=True).click()
     expect(page.locator("#machine-error")).to_contain_text("合成验证错误")
@@ -2531,6 +2622,7 @@ with sync_playwright() as p:
     page.locator('#machine-cancel').click()
     page.get_by_role('button',name='Overview',exact=True).first.click()
     page.get_by_role('button',name='Add machine',exact=True).click()
+    page.locator('[name=ssh_auth_mode]').select_option('external')
     page.locator('[name="host"]').fill('unreachable.invalid')
     page.get_by_role('button',name='Save',exact=True).click()
     expect(page.locator('#machine-error')).to_contain_text('Could not save.')
@@ -2560,6 +2652,7 @@ with sync_playwright() as p:
     assert not errors, errors
 
     page.close()
+    check_managed_enrollment(browser)
     dialog_locales = check_dialog_locales(browser)
     gpu_tolerance = check_gpu_tolerance_settings(browser)
     unlimited_container = check_unlimited_container(browser)

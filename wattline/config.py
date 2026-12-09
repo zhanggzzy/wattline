@@ -7,9 +7,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .access import ServerAccess
 from .feishu_config import FeishuSettings
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator, model_validator
 
 from .transport import DEFAULT_SSH_CONNECT_TIMEOUT, valid_ssh_destination
+from .ssh_askpass import ASKPASS_MAX_BYTES
 
 
 Check = Literal['gpu', 'processes', 'cpu', 'memory', 'system']
@@ -86,6 +87,8 @@ class MachineSettings(AliasUpdate):
 
 
 class MachineRegistration(MachineSettings):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     host: str = Field(min_length=1, max_length=128)
     ssh_user: str | None = Field(default=None, pattern=SSH_USER)
     target_os: TargetOS = 'linux'
@@ -111,6 +114,43 @@ class MachineRegistration(MachineSettings):
         if not valid_ssh_destination(value):
             raise ValueError('请输入 IP、主机名或已有 SSH 别名')
         return value
+
+
+class ManagedHostPreflight(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, hide_input_in_errors=True)
+    host: str = Field(min_length=1, max_length=128)
+    ssh_user: str = Field(pattern=SSH_USER)
+    ssh_connect_timeout_seconds: int = Field(default=DEFAULT_SSH_CONNECT_TIMEOUT, ge=1, le=60)
+
+    @field_validator('host')
+    @classmethod
+    def valid_host(cls, value):
+        if not valid_ssh_destination(value):
+            raise ValueError('请输入有效的 IP 或主机名')
+        return value
+
+
+class ManagedMachineRegistration(MachineRegistration):
+    model_config = ConfigDict(str_strip_whitespace=False, hide_input_in_errors=True)
+    target_os: Literal['linux'] = 'linux'
+    ssh_user: str = Field(pattern=SSH_USER)
+    host_key_token: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
+    confirmed: StrictBool = False
+    password: SecretStr = Field(exclude=True, repr=False)
+
+    @field_validator('host', 'ssh_user', mode='before')
+    @classmethod
+    def clean_destination(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator('password')
+    @classmethod
+    def usable_password(cls, password):
+        text = password.get_secret_value()
+        if (not text or len(text) > ASKPASS_MAX_BYTES or len(text.encode('utf-8', errors='surrogatepass')) > ASKPASS_MAX_BYTES
+                or any(char in '\x00\r\n' or 0xD800 <= ord(char) <= 0xDFFF for char in text)):
+            raise ValueError('无效的一次性密码')
+        return password
 
 
 def normalize_person_name(value: str) -> str:
@@ -176,6 +216,7 @@ class Machine(BaseModel):
     address: str | None = Field(default=None, min_length=1, max_length=128)
     mode: Literal['local', 'ssh']
     target_os: TargetOS = 'linux'
+    ssh_auth_mode: Literal['external', 'managed'] = 'external'
     hardware_kind: ComputeKind | None = None
     ssh_alias: str | None = None
     ssh_user: str | None = Field(default=None, pattern=SSH_USER)
@@ -198,6 +239,8 @@ class Machine(BaseModel):
     def validate_transport(self):
         if self.mode == 'ssh' and not valid_ssh_destination(self.ssh_alias):
             raise ValueError('SSH 节点需要现有 ssh_alias')
+        if self.ssh_auth_mode == 'managed' and (self.mode != 'ssh' or self.target_os != 'linux' or not self.ssh_user):
+            raise ValueError('自管 SSH 仅用于指定账号的 Linux SSH 节点')
         if self.mode == 'local' and (self.ssh_alias or self.ssh_user):
             raise ValueError('本机节点不能配置 SSH 连接参数')
         if self.target_os == 'windows' and (self.mode != 'ssh' or self.host_proc or self.host_machine_id):

@@ -3841,6 +3841,7 @@
   }
 
   .alloc-tag {
+    --alloc-detach-size: 24px;
     display: inline-flex;
     align-items: center;
     gap: 3px;
@@ -3863,6 +3864,18 @@
     text-align: center;
   }
 
+  .alloc-tag:is(.person_ids, .task_ids) {
+    /* Leave at least one character of space even at a tight coarse-pointer fit. */
+    min-inline-size: calc(2 * var(--alloc-detach-size) + 1em + 16px);
+    padding-inline: 2px;
+  }
+
+  .alloc-tag:is(.person_ids, .task_ids)::before {
+    /* Balance the real detach control without another focusable element. */
+    content: "";
+    flex: 0 0 var(--alloc-detach-size);
+  }
+
   .alloc-tag.cluster_ids {
     border-style: dashed;
     background: var(--bg-subtle);
@@ -3872,6 +3885,7 @@
 
   .alloc-tag.task_ids {
     border-inline-start: 3px solid var(--tone-note-border);
+    padding-inline-end: 4px; /* Balance the thicker leading border. */
     border-radius: var(--radius-xs);
     background: var(--tone-note-bg);
     border-color: #cbc2eb;
@@ -3880,8 +3894,9 @@
 
   .alloc-tag .alloc-detach {
     flex: none;
-    min-block-size: 24px;
-    min-inline-size: 24px;
+    min-block-size: var(--alloc-detach-size);
+    inline-size: var(--alloc-detach-size);
+    min-inline-size: var(--alloc-detach-size);
     padding: 0;
     border: 0;
     border-radius: var(--radius-pill);
@@ -3892,7 +3907,7 @@
     line-height: 1;
   }
 
-  .alloc-tag .alloc-detach:hover {
+  .alloc-tag .alloc-detach:not(:disabled, [aria-disabled="true"]):hover {
     background: rgb(23 43 65 / 0.10);
     color: var(--ink);
   }
@@ -4216,7 +4231,6 @@
     .allocation-page .control,
     .allocation-dock .allocation-actions .control,
     .alloc-pool-items .control,
-    .alloc-tag .alloc-detach,
     .allocation-pool-switch button,
     .allocation-dialog .control,
     .allocation-dialog select,
@@ -4225,6 +4239,10 @@
     .allocation-dialog .check-label {
       min-block-size: var(--touch-target);
       min-inline-size: var(--touch-target);
+    }
+
+    .alloc-tag {
+      --alloc-detach-size: var(--touch-target);
     }
 
     .allocation-dock .allocation-tools #allocation-lock,
@@ -4294,9 +4312,8 @@
       min-block-size: calc(var(--touch-target) * var(--stage-touch-scale, 1));
     }
 
-    .allocation-stage .alloc-tag .alloc-detach {
-      min-block-size: calc(var(--touch-target) * var(--stage-touch-scale, 1));
-      min-inline-size: calc(var(--touch-target) * var(--stage-touch-scale, 1));
+    .allocation-stage .alloc-tag {
+      --alloc-detach-size: calc(var(--touch-target) * var(--stage-touch-scale, 1));
     }
   }
 }
@@ -4404,6 +4421,10 @@
     .allocation-draft,
     .control[aria-pressed="true"] {
       border: 1px solid CanvasText;
+    }
+
+    .alloc-tag.task_ids {
+      border-inline-start-width: 3px;
     }
 
     .meter::before {

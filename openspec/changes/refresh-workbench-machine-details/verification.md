@@ -47,3 +47,52 @@
 - 旧配置和历史可读取。新增字段写入后的降级边界见 README。未读取真实节点配置、凭据或历史。
 - 浏览器验证为 Chromium，覆盖中英文、窄宽、展开与折叠侧栏以及局部强制色和字号放大。未在 Firefox、Safari 或真实触屏设备复跑。
 - 独立审查、规格同步、归档与远端 main 整合留给后续阶段。不能把 strict 校验或内部阶段完成视为用户验收。
+
+## AN-382 首轮整改验证
+
+- 2026-12-09（Asia/Shanghai），实施者自测。AN-378 初审结论为需修改，AN-381 负责独立复审，任务 5.2 保持未完成。本节补充原首轮执行记录，旧的中线检查仅覆盖垂直对齐。
+- 返工从 `f54ca0fd3549802360aa5bdfdc801251bc90ea11` 开始。原始基线与本次开工时通过 `git ls-remote --exit-code origin refs/heads/main` 查询到的远端 main 均为 `c2b7c7f3268a038300bd1b89789bc7c07d3d07ca`。用 `git diff f54ca0fd3549802360aa5bdfdc801251bc90ea11 <AN-382 交付 SHA>` 核对本轮的 CSS、探针、合成测试和变更记录。实际交付 SHA 记录在 AN-382 评论。版本仍为 0.2.0，未推送，未创建 PR、tag 或 Release。
+
+### 画布文字测量
+
+`tools/planning_browser_smoke.py` 逐个读取文字节点的 DOM Range，并合并同一行的实际渲染边界。水平偏移为文字中心减标签外框中心，垂直偏移为文字中心减剥离按钮中心。下表来自同一合成夹具和 Chromium 159.0.8154.6。先用新断言和旧 CSS 复现（退出码 1），再使用修复后的 CSS 验证。
+
+| 视口 | 人员水平偏移（前 → 后） | 任务水平偏移（前 → 后） | 两类垂直偏移（前 → 后） |
+| --- | --- | --- | --- |
+| 1440px | −11.00 → 0.00 CSS px | −10.00 → 0.00 CSS px | −0.375 → −0.375 CSS px |
+| 1024px | −11.00 → 0.00 CSS px | −10.00 → 0.00 CSS px | −0.375 → −0.375 CSS px |
+
+设计系统第 8 节核对结果：
+
+1. 样式保持在 views 和 utilities 层。
+2. 未引入颜色或改动中性状态。
+3. 保留根相对字号和 text-scale 元标签。放大至 200% 时，长中英混合标签实际换行并逐行居中，文字不覆盖剥离按钮。
+4. 沿用现有原生控件和选中态，补齐剥离按钮的 hover 禁用护栏。键盘和鼠标可分别剥离人员、任务标签，撤销可恢复。桌面目标为 24×24 CSS px，粗指针在 100%、90%、60% 画布缩放时两类剥离按钮均不小于 44×44 CSS px。
+5. 导航图标、页头和面板未改。
+6. 320/390px 保留替代编辑和草稿正常文档流。在 320/390/730/960/1024/1440px 检查中英文画布无文档级横向溢出。未改表格或筛选控件。
+7. 原生编辑弹窗及焦点恢复、Escape 与窄屏编辑继续通过原有用例。
+8. 强制色、高对比和减弱动态效果组合下测量仍通过，边框保持可见。粗指针另测目标几何。
+9. 无新增可见文案，i18n 检查通过。
+10. 运行下列自动化检查并目检合成截图 `artifacts/an382-canvas-tags.png`。
+
+### 探针兼容性
+
+旧探针在测试移除 `Path.readlink` 后整次采样返回错误（pytest 退出码 1）。改用 `os.readlink` 后，合成 Linux SSH 样本返回了有效命名空间与接口计数。移除命名空间链接后，网络计数为未知，其他聚合结果逐项与前次相同，包括主机身份、内存、运行时长与磁盘。原计数差分、命名空间/启动身份边界、复位和缺样本测试继续通过，未改差分实现。使用本地 Python 3.11.17 模拟缺失 API，并以 Python 3.8 语法解析探针，**没有实跑 Python 3.8 运行时**。
+
+### 整改复跑
+
+合成数据、临时数据库和仓库 `.venv`。没有连接真实节点、读取凭据或实例资料，也没有部署。未在 Firefox、Safari 或实机触屏复跑，粗指针为 Chromium 模拟。
+
+| 命令 | 输出（均为退出码 0） |
+| --- | --- |
+| `.venv/bin/python -m pytest -q tests/test_workbench_details.py` | `13 passed, 1 warning in 0.43s`。 |
+| `.venv/bin/python -m pytest -q` | `195 passed, 1 warning in 11.15s`，既有 Starlette TestClient 弃用提醒。 |
+| `for f in wattline/static/*.js; do node --check "$f" \|\| exit; done` | Node 26.11.0，全部 JS 语法检查通过，无输出。 |
+| `node tools/test_i18n.cjs` | `PASS: 634 message keys`，含键名、占位符、插值与回退检查。 |
+| `.venv/bin/python tools/browser_smoke.py` | `result: PASS`，28 张截图、无页面错误，归档合成 EOFError 后重试通过。 |
+| `.venv/bin/python tools/resource_browser_smoke.py` | 全部 PASS，含机房字号、人员名单、版本、详情和吞吐。 |
+| `.venv/bin/python tools/planning_browser_smoke.py` | 全部 PASS，输出上表的修复后偏移，覆盖可剥离长标签、缩放、窄屏、冲突和时间表。 |
+| `OPENSPEC_TELEMETRY=0 npx --offline @fission-ai/openspec@1.14.2 validate refresh-workbench-machine-details --strict` | `Change 'refresh-workbench-machine-details' is valid`。 |
+| `git diff --check` 和 `git diff --cached --check` | 均无输出。提交前后核对索引 `git show :AGENTS.md` 仅含仓库通用约定，保留工作树注入块。 |
+| `.venv/bin/wattline --version` | `Wattline 0.2.0`。 |
+| `.venv/bin/python -c 'import ast; from pathlib import Path; p=Path("wattline/host_probe.py"); ast.parse(p.read_text(), filename=str(p), feature_version=(3,8)); print("Probe parses with Python 3.8 grammar under Python 3.11")'` | `Probe parses with Python 3.8 grammar under Python 3.11`。 |

@@ -1,3 +1,5 @@
+from functools import partial
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -47,26 +49,70 @@ def test_system_identity_is_optional_and_unprivileged(tmp_path, monkeypatch):
     assert metrics_from(wire, None)['system_identity'] == expected
 
 
-def test_linux_interface_parser_ignores_loopback_and_never_fabricates_missing_values(tmp_path):
+@pytest.fixture
+def linux_network_proc(tmp_path):
     proc = tmp_path / 'proc'
     (proc/'self/ns').mkdir(parents=True)
     (proc/'self/ns/net').symlink_to('net:[42]')
     (proc/'self/net').mkdir()
-    path = proc/'self/net/dev'
     header = 'Inter-| Receive | Transmit\n face |bytes packets errs drop fifo frame compressed multicast |bytes packets errs drop fifo colls carrier compressed\n'
     rows = ' lo: 7 0 0 0 0 0 0 0 8 0 0 0 0 0 0 0\n eth0: 1024 9 0 0 0 0 0 0 2048 8 0 0 0 0 0 0\n'
+
+    (proc/'self/net/dev').write_text(header + rows)
+    return proc
+
+
+def test_linux_interface_parser_ignores_loopback_and_never_fabricates_missing_values(linux_network_proc):
+    proc = linux_network_proc
+    path = proc/'self/net/dev'
 
     def read():
         return host_probe.linux_interface_counters(proc, lambda name: {'eth0':7}[name], lambda:123)
 
-    path.write_text(header + rows)
     assert read() == {'sampled_ns':123, 'namespace':'net:[42]', 'interfaces':{'eth0':[7,1024,2048]}}
-    path.write_text(header + rows + 'eth0: malformatted\n')
+    content = path.read_text()
+    path.write_text(content + 'eth0: malformatted\n')
     assert read() is None
-    path.write_text(header + rows.splitlines()[0])
+    path.write_text('\n'.join(content.splitlines()[:-1]))
     assert read() is None
     path.unlink()
     assert read() is None
+
+
+def test_linux_ssh_probe_without_path_readlink_preserves_other_metrics(linux_network_proc, monkeypatch):
+    proc = linux_network_proc
+
+    class FixtureProc(type(proc)):
+        """Compare as native /proc, but route reads into the synthetic tree."""
+        def __truediv__(self, relative):
+            return proc / relative
+
+    (proc/'meminfo').write_text('MemTotal: 1024 kB\nMemAvailable: 512 kB\n')
+    (proc/'uptime').write_text('123.45 200.00\n')
+    identity = {'hostname':'fixture', 'cpu_architecture':'x86_64'}
+    monkeypatch.delattr(Path, 'readlink', raising=False)  # Not available on Python 3.8.
+    monkeypatch.setattr(host_probe, 'host_identity', lambda _: (FixtureProc('/proc'), 'fixture-id', 'boot'))
+    monkeypatch.setattr(host_probe, 'source_wall_time', lambda: 100)
+    monkeypatch.setattr(host_probe, 'read_system_identity', lambda: identity)
+    monkeypatch.setattr(host_probe.os, 'statvfs', lambda _: SimpleNamespace(f_blocks=100, f_bavail=50, f_frsize=4096))
+    monkeypatch.setattr(host_probe, 'linux_interface_counters', partial(
+        host_probe.linux_interface_counters, interface_index=lambda name: {'eth0':7}[name], clock=lambda:123))
+    config = {'mode':'ssh', 'host_machine_id':'fixture-machine-id', 'checks':('memory','system')}
+
+    def sample():
+        code, wire = host_probe.probe_response(lambda: host_probe.monitor(config))
+        assert code == 0, wire
+        return json.loads(wire)['data']
+
+    before = sample()
+    assert before.pop('network_counters') == {'sampled_ns':123, 'namespace':'net:[42]', 'interfaces':{'eth0':[7,1024,2048]}}
+    assert before['scope'] == 'host' and before['system_identity'] == identity
+    assert before['memory']['available_bytes'] == 512*1024 and before['uptime_seconds'] == 123.45
+    assert before['root_disk']['available_bytes'] == 50*4096
+    (proc/'self/ns/net').unlink()
+    after = sample()
+    assert after.pop('network_counters') is None
+    assert after == before
 
 
 def counters(at, *rows, namespace='net:[42]'):

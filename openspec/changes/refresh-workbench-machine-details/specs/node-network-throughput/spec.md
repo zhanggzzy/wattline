@@ -17,3 +17,8 @@ A Linux host with system monitoring enabled SHALL show receive and transmit thro
 #### Scenario: Ineligible samples
 - **WHEN** samples are absent, initial, interrupted, stale, from different boots or interface sets, have reset counters, or lack a verified Linux host network view
 - **THEN** the dashboard displays throughput as unavailable and does not fabricate zero rates
+
+#### Scenario: Namespace availability on an existing Linux SSH target
+- **WHEN** the Linux SSH probe runs on a target with Python 3.8
+- **THEN** a readable network namespace is eligible for the same throughput checks as on newer interpreters
+- **AND** an unreadable namespace makes only the network observation unavailable without aborting other collection

@@ -85,6 +85,49 @@ def check_schedule(browser):
                 page.close()
 
 
+def tag_geometry(tag, text):
+    expect(tag.locator('.alloc-tag-name')).to_have_text(text)
+    return tag.evaluate("""tag => {
+        const label = tag.querySelector('.alloc-tag-name');
+        const frame = tag.getBoundingClientRect();
+        const button = tag.querySelector('.alloc-detach').getBoundingClientRect();
+        // Measure rendered text runs, including nested chipName spans, not the label box.
+        const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+        const range = document.createRange();
+        const lines = [];
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            range.selectNodeContents(node);
+            for (const {left, right, top, bottom, width, height} of range.getClientRects()) {
+                if (!width || !height) continue;
+                const line = lines.find(line => Math.abs(line.top - top) < 1);
+                if (line) {
+                    line.left = Math.min(line.left, left);
+                    line.right = Math.max(line.right, right);
+                    line.bottom = Math.max(line.bottom, bottom);
+                } else {
+                    lines.push({left, right, top, bottom});
+                }
+            }
+        }
+        if (!lines.length) throw new Error('No rendered tag text');
+        const top = Math.min(...lines.map(line => line.top));
+        const bottom = Math.max(...lines.map(line => line.bottom));
+        return {
+            xOffsets: lines.map(line => (line.left + line.right - frame.left - frame.right) / 2),
+            yOffset: (top + bottom - button.top - button.bottom) / 2,
+            fits: top >= frame.top && bottom <= frame.bottom &&
+                lines.every(line => line.left >= frame.left && line.right <= button.left),
+            width: button.width, height: button.height,
+        };
+    }""")
+
+
+def assert_centered(geometry, minimum=24):
+    assert max(map(abs, geometry['xOffsets'])) <= 1, geometry
+    assert abs(geometry['yOffset']) <= 1 and geometry['fits'], geometry
+    assert min(geometry['width'], geometry['height']) >= minimum, geometry
+
+
 def check_canvas(browser):
     with TemporaryDirectory() as temporary:
         clock = [NOW-60_000]
@@ -205,24 +248,55 @@ def check_canvas(browser):
                 result = {row['id']:row for row in client.get('/api/snapshot').json()['machines']}['fixture']
                 assert [row['id'] for row in result['assigned_users']] == [p1] and result['task_ids'] == [note['id']]
                 assert result['task_labels'] == ['Fixture Note']
+                tags = {kind: dest.locator(f'.alloc-tag.{kind}')
+                        for kind in ('person_ids','task_ids')}
+                names = {'person_ids':'Person One', 'task_ids':'Fixture Note'}
+                measurements = {}
                 for width in (1440,1024):
                     page.set_viewport_size({'width':width,'height':1050})
-                    for kind in ('person_ids','task_ids'):
-                        tag = page.locator(f'#allocation-stage [data-machine-target=fixture] .alloc-tag.{kind}')
-                        name = tag.locator('.alloc-tag-name')
-                        expect(name).to_have_css('text-align','center')
-                        check = tag.evaluate("""tag => {
-                            const label = tag.querySelector('.alloc-tag-name').getBoundingClientRect();
-                            const button = tag.querySelector('.alloc-detach').getBoundingClientRect();
-                            return {offset:Math.abs((label.top + label.height / 2) - (button.top + button.height / 2)),
-                                 width:button.width,height:button.height};
-                        }""")
-                        assert check['offset'] <= 1 and check['width'] >= 24 and check['height'] >= 24, (width,kind,check)
+                    measurements[width] = {kind: tag_geometry(tag, names[kind]) for kind, tag in tags.items()}
                     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                print(f'Canvas tag text geometry (CSS px): {measurements}', flush=True)
+                for checks in measurements.values():
+                    for geometry in checks.values():
+                        assert_centered(geometry)
+
+                page.emulate_media(forced_colors='active', contrast='more', reduced_motion='reduce')
+                for kind, tag in tags.items():
+                    expect(tag).to_have_css('border-top-style','solid')
+                    assert_centered(tag_geometry(tag, names[kind]))
+                page.emulate_media(forced_colors='none', contrast='no-preference', reduced_motion='no-preference')
+                # Render a long mixed-script name via the same chip formatter at 200% text scale.
+                long_text = '长标签' * 9 + ' UnbrokenLabel' * 3
+                page.evaluate("document.documentElement.style.fontSize = '32px'")
+                for kind, tag in tags.items():
+                    label = tag.locator('.alloc-tag-name')
+                    label.evaluate('(label, text) => { label.innerHTML = chipName(text); }', long_text)
+                    geometry = tag_geometry(tag, long_text)
+                    assert len(geometry['xOffsets']) > 1, geometry
+                    assert_centered(geometry)
+                    label.evaluate('(label, text) => { label.innerHTML = chipName(text); }', names[kind])
+                page.evaluate("document.documentElement.style.fontSize = ''")
                 page.set_viewport_size({'width':1440,'height':1050})
-                page.locator('#allocation-stage [data-machine-target=fixture]').screenshot(path=OUT/'an379-canvas-tags.png')
+                dest.screenshot(path=OUT/'an382-canvas-tags.png')
+                for kind, tag in tags.items():
+                    detach = tag.locator('.alloc-detach')
+                    if kind == 'person_ids':
+                        detach.press('Enter')
+                    else:
+                        detach.click()
+                    expect(tag).to_have_count(0)
+                    page.keyboard.press('Control+z')
+                    expect(tag).to_be_visible()
+                expect(page.locator('#allocation-save')).to_be_disabled()
                 assert [row['person_id'] for row in client.get('/api/schedule/machines').json()['machines'][0]['spans']] == [p1]
 
+                for locale in ('en','zh-CN'):
+                    page.locator('#locale-select').select_option(locale)
+                    for width in (1440,1024,960,730,390,320):
+                        page.set_viewport_size({'width':width,'height':850})
+                        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (locale,width)
+                    expect(page.locator('#allocation-mobile')).to_be_visible()
                 for width in (390,320):
                     page.set_viewport_size({'width':width,'height':850})
                     expect(page.locator('#allocation-mobile')).to_be_visible()
@@ -254,6 +328,7 @@ def check_canvas(browser):
             finally:
                 page.close()
             # Coarse-pointer 1440px touch-target verification (tag detach & dock buttons >= 44px)
+            client.put('/api/machines/fixture/assignees',json={'person_ids':[p1]}).raise_for_status()
             touch_page, touch_errors = open_api_page(browser, client, has_touch=True)
             try:
                 touch_page.set_viewport_size({'width':1440,'height':1050})
@@ -262,18 +337,12 @@ def check_canvas(browser):
                 assert touch_page.evaluate("matchMedia('(pointer: coarse)').matches")
                 touch_page.locator('[data-workspace-allocate]').click()
                 touch_page.wait_for_function('allocation.tasks.length === 1')
-                expect(touch_page.locator('#allocation-stage .alloc-tag .alloc-detach').first).to_be_visible()
-                detach_btn = touch_page.locator('#allocation-stage .alloc-tag .alloc-detach').first
-                coarse_detach = detach_btn.bounding_box()
-                assert coarse_detach['width'] >= 44 and coarse_detach['height'] >= 44, coarse_detach
-                # Verify zoomed-out stage keeps >= 44px rendered touch targets at 90% and min zoom (60%).
-                touch_page.locator('#allocation-out').click()
-                zoom90_detach = detach_btn.bounding_box()
-                assert zoom90_detach['width'] >= 44 and zoom90_detach['height'] >= 44, zoom90_detach
-                for _ in range(3):
-                    touch_page.locator('#allocation-out').click()
-                zoom60_detach = detach_btn.bounding_box()
-                assert zoom60_detach['width'] >= 44 and zoom60_detach['height'] >= 44, zoom60_detach
+                for zoom_outs in (0,1,3):  # 100%, 90%, 60%
+                    for _ in range(zoom_outs):
+                        touch_page.locator('#allocation-out').click()
+                    for kind, name in names.items():
+                        tag = touch_page.locator(f'#allocation-stage [data-machine-target=fixture] .alloc-tag.{kind}')
+                        assert_centered(tag_geometry(tag, name), 44)
                 touch_page.locator('#allocation-reset-zoom').click()
                 for selector in ('#allocation-refresh', '#allocation-dock .allocation-actions .control:visible', '.alloc-pool-items .control:visible'):
                     boxes = [el.bounding_box() for el in touch_page.locator(selector).all()]
@@ -345,6 +414,6 @@ if __name__ == '__main__':
         with p.chromium.launch(executable_path=args.browser) as browser:
             check_schedule(browser)
             check_canvas(browser)
-            print('PASS: AN-379 person and task labels centered at 1440px and 1024px, with committed task labels in the snapshot')
+            print('PASS: person and task text centered at 1440px and 1024px, wrapped, detachable and zoom-aware')
             print("PASS: canvas geometry, keyboard, real note drag, atomic persistence, conflict dialog, narrow editor and navigation")
             print('PASS: live API timetable, parallel lanes, independent anomaly, pre-tracking dates, narrow cards and existing detail charts')

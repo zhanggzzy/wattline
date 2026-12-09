@@ -424,7 +424,7 @@ def read_system_identity(sys_dmi=Path('/sys/class/dmi/id')):
 
 def linux_interface_counters(proc, interface_index=socket.if_nametoindex, clock=time.monotonic_ns):
     try:
-        namespace = str((proc/'self/ns/net').readlink())
+        namespace = os.readlink(proc/'self/ns/net')
         sampled_ns = clock()
         lines = (proc/'self/net/dev').read_text().splitlines()
         if len(lines) < 2 or 'Receive' not in lines[0] or 'Transmit' not in lines[0]:

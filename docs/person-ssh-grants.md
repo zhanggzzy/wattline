@@ -47,9 +47,9 @@ path with isolated mode, and keep the executable, login shell and startup
 environment trusted. Do not allow client-provided environment to choose the
 executable or override SSH session metadata. The login account owns its
 `.ssh` directory (0700) and the platform's **person-key output file** (0600).
-Keep `StrictModes yes`. Use the same probe version on upgraded targets and
-controller. The AN-380 controller probe is recognized during this migration,
-but arbitrary scripts and unmatched versions are rejected.
+Keep `StrictModes yes`. Use matching controller and target packages.
+The restricted entry accepts only the matching installed probe and the grant
+protocol.
 
 For a target account named `compute-user`, configure that account's effective
 `AuthorizedKeysFile` to cover the following three sources:
@@ -95,54 +95,26 @@ The helper refuses unparseable authorization sources. Existing external
 entries are never duplicated or weakened. It serializes by account, replaces
 only the platform file atomically, and rereads it before reporting success.
 The interface is not a constraint on anyone who already has shell access as
-the target account. Verify and pin the host public key through an independent
-trusted channel before enabling the machine binding. Do not use a discovery
-handshake alone as proof of identity. In the machine's SSH access panel,
-save the verified host pin and account. Wattline will perform a pinned
-read-only check with the platform key. It refuses to bind an unsupported
+the target account.
+
+Open **SSH public keys and history** on the machine. For a previously
+enrolled managed SSH source with existing trusted host details, the first
+explicit preview uses the collection destination and saved host key to check
+the restricted entry. Otherwise, save the host, port, non-root account and
+host public key in the SSH panel. Obtain that key through an independent
+trusted channel, not from a discovery handshake alone. Saving those details
+performs the same pinned, read-only check. Wattline refuses an unsupported
 endpoint or a duplicate of the platform authorization in a checked file.
-Verifying or forgetting an endpoint, ordinary saves, and upgrading
-do not send personnel public keys.
+No separate activation or attestation is needed. These checks and ordinary
+saves never send personnel public keys. Review the exact keys and then
+confirm to send them.
 
 The shared key is not a separation boundary. Anyone holding it can use both
 protocols on a target with the combined entry without the Wattline UI. If
 that capability is no longer wanted, an operator must change the entry on
-the target. Local verification removal only stops future Wattline dispatch;
-it does not remove remote authorization, cancel an already sent operation, or
-revoke installed personnel keys.
-
-## Migrate an AN-380 dual-key setup
-
-1. Stop new confirmations and settle or record pending/uncertain deliveries.
-   Take the normal stopped-service backup (database, configuration and managed
-   key and host trust). Record both legacy platform fingerprints and inspect
-   all effective OpenSSH authorization sources for the actual account and
-   client IP. Keep a separate administrative session open.
-2. After installing the matching target helper, replace the old layouts with
-   the one restricted managed-platform line above. Manually identify and
-   remove only its former collection line and the separate old provisioning
-   line, based on verified fingerprints. Use an atomic, permissions-preserving
-   change for each affected file. Do not keep an unrestricted duplicate of
-   the shared key. Leave all personnel and unrelated manual lines untouched.
-   Recheck effective sshd settings and ensure the shared fingerprint occurs
-   exactly once and the obsolete provisioning fingerprint is absent. Check
-   collection, and verify that existing people still log in independently.
-3. Remove `ssh_grants_enabled` and `ssh_grants_identity_file` from the startup
-   JSON; both are ignored on upgrade and the old private key is not opened.
-   Remove the former per-target `enabled` field from API requests. The SQLite
-   upgrade preserves the ledger, invalidates old previews and makes old
-   bindings require re-verification. Queued legacy writes are cancelled without
-   sending. In-flight ones remain possibly written and must be reconciled.
-4. Reverify the same target in Wattline. Test an explicit preview,
-   confirmation and read-back. Check that there is still only one platform
-   authorization. Clean up the obsolete controller key by your normal
-   credential handling procedure after all affected endpoints are reconciled.
-
-Rolling back requires the corresponding controller and target packages and
-the pre-upgrade database/configuration backup. If restoring the old SSH layout,
-manually verify and restore the old platform entries only. Do not overwrite
-person authorization files or treat rollback as revocation. Reconcile any
-post-backup or uncertain delivery separately.
+the target. Removing the local target binding does not remove remote
+authorization, cancel an already sent operation, or revoke installed
+personnel keys.
 
 ## Connection and verification
 

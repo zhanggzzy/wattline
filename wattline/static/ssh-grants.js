@@ -96,18 +96,18 @@
     return `<section class="configuration-section"><h3>${tr('grant_target')}</h3>
       ${sources.length>1 ? `<label><span>${tr('grant_source')}</span><select id="grant-source">
         ${sources.map(item=>`<option value="${h(item.id)}" ${source===item.id?'selected':''}>${h(item.name || item.label || item.id)}</option>`).join('')}</select></label>` : ''}
-      <p>${tr(data.eligible ? 'grant_target_help' : 'grant_error_target_ineligible')}</p>
-      ${data.can_manage && data.eligible ? `<form id="grant-target-form">
+      <p>${tr(!data.eligible ? 'grant_error_target_ineligible'
+        : data.can_verify_on_preview ? 'grant_target_managed' : 'grant_target_help')}</p>
+      ${data.can_manage && data.eligible && !data.can_verify_on_preview ? `<form id="grant-target-form">
         <label><span>${tr('grant_host')}</span><input name="host" value="${h(target.host)}" maxlength="128" required></label>
         <label><span>${tr('grant_port')}</span><input name="port" type="number" value="${h(target.port ?? 22)}" min="1" max="65535" required></label>
         <label><span>${tr('grant_account')}</span><input name="account" value="${h(target.account)}" maxlength="32" required></label>
         <label><span>${tr('grant_host_key')}</span><textarea name="host_key" maxlength="4096" rows="2" required>${h(target.host_key)}</textarea></label>
-        <label class="check-label"><input name="verified" type="checkbox" required><span>${tr('grant_verified')}</span></label>
-        <button class="control" type="submit">${tr('save')}</button>
+        <button class="control" type="submit">${tr('grant_save_target')}</button>
       </form>` : ''}
       ${data.connection ? connection(data.connection) : ''}
       ${data.can_manage && target.verified ? button('grant_forget_target','grant-forget-target') : ''}
-      ${data.can_manage && data.writable && machine.assigned_users?.length ? `<form id="grant-resend">
+      ${data.can_manage && (data.writable || data.can_verify_on_preview) && machine.assigned_users?.length ? `<form id="grant-resend">
         <fieldset class="assignee-options"><legend>${tr('grant_resend')}</legend>
         ${machine.assigned_users.map(person=>`<label class="check-label"><input type="checkbox" name="person" value="${h(person.id)}">
           <span>${h(person.name)}</span></label>`).join('')}</fieldset>
@@ -223,8 +223,7 @@
         await request('/keys/'+context.person.id,'POST',{public_key:data.get('key'),note:data.get('note')});
       } else if (form.id === 'grant-target-form') {
         await request('/targets/'+encodeURIComponent(context.source ?? context.machine.id),'PUT',{
-          host:data.get('host'),port:Number(data.get('port')),account:data.get('account'),host_key:data.get('host_key'),
-          verified:data.has('verified')});
+          host:data.get('host'),port:Number(data.get('port')),account:data.get('account'),host_key:data.get('host_key')});
       } else if (form.id === 'grant-resend') {
         await preview(context.machine.id,'resend',data.getAll('person').map(Number),'grant_resend');
         return;

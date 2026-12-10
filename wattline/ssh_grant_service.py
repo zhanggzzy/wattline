@@ -3,8 +3,8 @@ import asyncio
 import logging
 import sqlite3
 
-from .managed_ssh import EnrollmentError
-from .ssh_grants import GrantError, GrantStore, ed25519
+from .managed_ssh import EnrollmentError, canonical_host
+from .ssh_grants import GrantError, GrantStore, TargetInput, ed25519
 from .ssh_grant_transport import grant_ssh
 
 
@@ -135,11 +135,41 @@ class SSHGrants:
             self.wake.set()
             return result
 
-    async def bind_target(self, source, endpoint, verified):
+    def managed_endpoint(self, source):
+        """Only use the actual managed collection destination and its established trust."""
+        monitor = self.monitor
+        machine = monitor.machines.get(source)
+        if machine is None or machine.ssh_auth_mode != 'managed':
+            return None
+        host = canonical_host(machine.ssh_alias)
+        try:
+            key = monitor.managed_ssh.trusted_key(host)
+            if key is not None and monitor.ssh_pins.get(machine.history_key, key.fingerprint) == key.fingerprint:
+                return TargetInput(host=host, account=machine.ssh_user,
+                                   host_key=f'{key.kind} {key.encoded}').endpoint()
+        except (OSError, ValueError, EnrollmentError):
+            return None
+        return None
+
+    async def context(self, source):
         monitor = self.monitor
         async with monitor.settings_lock:
             await self.sync()
-            epoch = await monitor.write(self.store.candidate_epoch,source,verified)
+            result = await monitor.write(self.store.context, source)
+            result['can_verify_on_preview'] = (result['eligible'] and result['target'] is None
+                                               and self.managed_endpoint(source) is not None)
+            return result
+
+    async def bind_target(self, source, endpoint):
+        monitor = self.monitor
+        async with monitor.settings_lock:
+            await self.sync()
+            epoch = await monitor.write(self.store.candidate_epoch, source)
+        await self.verify_endpoint(endpoint)
+        return await self.mutate(self.store.set_target, source, endpoint, epoch, target=True)
+
+    async def verify_endpoint(self, endpoint):
+        monitor = self.monitor
         try:
             monitor.managed_ssh.require_ready()
             _, fingerprint = ed25519(monitor.managed_ssh.public.read_text(encoding='ascii').strip())
@@ -149,7 +179,28 @@ class SSHGrants:
         evidence = await self.ssh(monitor,target,fingerprint=fingerprint,verify_endpoint=True)
         if evidence['state'] != 'observed' or not evidence.get('external') or evidence.get('platform'):
             raise GrantError('target_endpoint_unavailable')
-        return await self.mutate(self.store.set_target,source,endpoint,verified,epoch,target=True)
+
+    async def preview(self, source, action, people):
+        monitor = self.monitor
+        async with monitor.settings_lock:
+            await self.sync()
+            try:
+                return await monitor.write(self.store.preview, source, action, people)
+            except GrantError as error:
+                if error.code != 'target_verification_required':
+                    raise
+                epoch = await monitor.write(self.store.candidate_epoch, source)
+                # Do not replace, re-trust or silently restore a recorded binding.
+                endpoint = self.managed_endpoint(source) if epoch[2] is None else None
+                if endpoint is None:
+                    raise
+        await self.verify_endpoint(endpoint)
+        async with monitor.settings_lock:
+            await self.sync()
+            if self.managed_endpoint(source) != endpoint:
+                raise GrantError('target_verification_required')
+            await monitor.write(self.store.set_target, source, endpoint, epoch)
+            return await monitor.write(self.store.preview, source, action, people)
 
     async def confirm(self, token):
         from .service import wait_for_work

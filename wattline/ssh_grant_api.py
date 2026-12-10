@@ -54,9 +54,7 @@ def install_grant_api(app, service, same_origin_json, grant_access):
 
     @app.get('/api/ssh-grants/targets/{source}')
     async def target(request: Request, source: str):
-        async with service.settings_lock:
-            await call(grants.sync)
-            result = await call(service.write,store.context,source)
+        result = await call(grants.context,source)
         result['can_manage'] = grant_access(request)
         pin = result['target']
         if pin:
@@ -69,7 +67,7 @@ def install_grant_api(app, service, same_origin_json, grant_access):
             endpoint = body.endpoint()
         except ValueError:
             raise GrantError('invalid_target',422) from None
-        return await call(grants.bind_target,source,endpoint,body.verified)
+        return await call(grants.bind_target,source,endpoint)
 
     @app.delete('/api/ssh-grants/targets/{source}',dependencies=write)
     async def forget_target(source: str):
@@ -77,7 +75,7 @@ def install_grant_api(app, service, same_origin_json, grant_access):
 
     @app.post('/api/ssh-grants/previews/{source}',dependencies=write)
     async def preview(source: str, body: PreviewInput):
-        return await call(grants.mutate,store.preview,source,body.action,body.person_ids,target=True)
+        return await call(grants.preview,source,body.action,body.person_ids)
 
     @app.post('/api/ssh-grants/confirm',status_code=202,dependencies=write)
     async def confirm(body: ConfirmInput):

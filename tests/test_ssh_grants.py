@@ -9,13 +9,14 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from legacy_fixture import drop_v17_fixture_tables
+from legacy_fixture import drop_grant_fixture_tables
 from wattline.app import create_app
 from wattline.config import Config, GlobalConfiguration, Machine, MachineSettings
 from wattline.groups import ClusterSettings, ResourceLocation, RoomSettings
 from wattline.history import History
 from wattline.history_schema import SCHEMA_VERSION
 from wattline.machine_views import SourceObservation
+from wattline.managed_ssh import HostKey
 from wattline.service import Monitor
 from wattline.ssh_grant_helper import fingerprints, platform_keys
 from wattline.ssh_grant_transport import connection_info
@@ -56,7 +57,7 @@ def local(tmp_path):
     alice,bob,carol = [history.save_person(None,x) for x in ('Alice','Bob','Carol')]
     store = GrantStore(history)
     store.sync_projection({'machine':('id', ['machine',['machine'],True],True)})
-    store.set_target('machine',target(),True)
+    store.set_target('machine',target())
     keys = [store.add_key(p,*ed25519(key(i)),'laptop') for p,i in ((alice,1),(bob,2))]
     yield history,store,alice,bob,carol,keys,now
     history.close()
@@ -85,7 +86,7 @@ def test_migrate_v16_keeps_original_people_and_assignments(tmp_path):
     person = history.save_person(None,'Legacy')
     history.save_assignees('id',[person])
     with history.connect() as db:
-        drop_v17_fixture_tables(db)
+        drop_grant_fixture_tables(db)
         db.execute('PRAGMA user_version=16')
     for _ in range(2):
         history.prepare()
@@ -96,35 +97,16 @@ def test_migrate_v16_keeps_original_people_and_assignments(tmp_path):
     history.close()
 
 
-def test_v17_upgrade_suspends_old_pins_and_never_replays_legacy_jobs(local):
-    history,store,alice,bob,_,_,_ = local
-    confirm(store,'assign',[alice,bob])
-    assert store.begin()
-    with history.connect() as db:
-        db.execute("INSERT INTO ssh_grant_previews VALUES ('legacy',9999999999999,'{}')")
-        db.execute('ALTER TABLE ssh_grant_targets RENAME COLUMN verified TO enabled')
-        db.execute('PRAGMA user_version=17')
-    history.prepare()
-    store.recover()
-    target_status = store.context('machine')
-    assert not target_status['writable'] and target_status['target']['suspended']
-    assert history.people_and_assignees()[1] == {'id':(alice,bob)}
-    slots = {row['person']:row for row in store.ledger()['slots']}
-    assert slots[alice]['status'] == 'possible' and slots[alice]['uncertain']
-    assert slots[bob]['status'] == 'cancelled' and slots[bob]['attempts'][0]['sending_at'] is None
+def test_current_target_schema_has_verified_indexes(local):
+    history,store,_,_,_,_,_ = local
     with history.connect(read=True) as db:
-        assert db.execute('SELECT count(*) FROM ssh_grant_previews').fetchone() == (0,)
-    store.set_target('machine',target(),True)
-    assert store.begin() is None
-
-
-@pytest.mark.parametrize('legacy_enabled',[False,True])
-def test_legacy_startup_options_are_discarded(tmp_path, caplog, legacy_enabled):
-    path = tmp_path/'config.json'
-    path.write_text('{"data_dir":"state","ssh_grants_identity_file":"not-read-fixture",'
-                    '"ssh_grants_enabled":'+str(legacy_enabled).lower()+'}')
-    assert Config.read(path) == Config(data_dir=tmp_path/'state')
-    assert 'deprecated SSH grant options' in caplog.text and 'not-read-fixture' not in caplog.text
+        cols = {row[1] for row in db.execute('PRAGMA table_info(ssh_grant_targets)')}
+        assert {'verified','suspended','version'} <= cols and 'enabled' not in cols
+        indexes = dict(db.execute(
+            "SELECT name,sql FROM sqlite_master WHERE name IN ('ssh_grant_active_pin','ssh_grant_active_endpoint')"))
+        assert len(indexes) == 2 and all('WHERE verified=1' in sql for sql in indexes.values())
+    history.prepare()
+    assert store.context('machine')['writable']
 
 
 def test_fixed_probe_command_and_server_pinned_inputs():
@@ -262,8 +244,8 @@ def test_exact_preview_stale_on_aba_and_no_mutation(local,invalidate):
     elif invalidate == 'new_key':
         store.add_key(carol,*ed25519(key(3)),'')
     elif invalidate == 'binding':
-        store.set_target('machine',target(host='other.example.test'),True)
-        store.set_target('machine',target(),True)
+        store.set_target('machine',target(host='other.example.test'))
+        store.set_target('machine',target())
     elif invalidate == 'projection':
         store.sync_projection({'machine':('id',['machine',['machine','container'],True],True)})
         store.sync_projection({'machine':('id',['machine',['machine'],True],True)})
@@ -378,7 +360,7 @@ def test_rebind_preserves_history_and_external_removal_releases_deleted_owner(lo
     confirm(store,'assign',[alice])
     store.finish(store.begin()['job'],'external',True)
     old = slot(store)
-    store.set_target('machine',target(port=2223),True)
+    store.set_target('machine',target(port=2223))
     with pytest.raises(GrantError) as ex:
         confirm(store,'resend',[alice])
     unauthorized(ex,'prior_target_requires_review')
@@ -404,9 +386,9 @@ def test_merge_multiple_bindings_are_disabled_and_never_inherited(local):
     store.sync_projection({'machine':('id',['machine',['machine'],True],True),
                            'other':('id2',['other',['other'],True],True)})
     with pytest.raises(GrantError) as ex:
-        store.set_target('other',target(host='different.example.test'),True)
+        store.set_target('other',target(host='different.example.test'))
     unauthorized(ex,'target_duplicate')
-    store.set_target('other',target(n=12,host='different.example.test'),True)
+    store.set_target('other',target(n=12,host='different.example.test'))
     p = store.preview('machine','assign',[alice])
     store.sync_projection({'machine':('id',['machine',['machine','other'],True],True),
                            'other':('id2',['machine',['machine','other'],True],False)})
@@ -434,7 +416,7 @@ def test_api_default_available_requires_verified_target_and_explicit_confirmatio
             return {'state':'observed','external':True,'platform':False}
         return {'state':'observed','external':False,'platform':True}
     monitor.ssh_grants.ssh = fixture_ssh
-    auth = {'host':'fixture.invalid','port':2222,'account':'worker','host_key':key(9),'verified':True}
+    auth = {'host':'fixture.invalid','port':2222,'account':'worker','host_key':key(9)}
     address = 'http://127.0.0.1'
     app = create_app(cfg,monitor=monitor)
     with TestClient(app,base_url=address,client=('127.0.0.1',50000)) as api:
@@ -447,7 +429,7 @@ def test_api_default_available_requires_verified_target_and_explicit_confirmatio
         assert api.put(target_path,json=auth).json()['detail']['code'] == 'target_ineligible'
         monitor.source_observations['fixture'] = SourceObservation(BOOT,'host',None,monitor.clock())
         assert api.put(target_path,json=auth | {'enabled':True}).status_code == 422
-        assert api.put(target_path,json=auth | {'verified':False}).json()['detail']['code'] == 'target_verification_required'
+        assert api.put(target_path,json=auth | {'verified':True}).status_code == 422
         assert api.put(target_path,json=auth | {'account':'root'}).status_code == 422
         assert not calls
         assert api.put(target_path,json=auth | {'host':'unsupported.invalid'}).json()['detail']['code'] == 'target_endpoint_unavailable'
@@ -501,11 +483,70 @@ def test_existing_authenticated_management_entries_need_no_feature_option(tmp_pa
                         headers=accepted).status_code == 201
 
 
+@pytest.mark.parametrize('trust', ['valid','missing','wrong','changed','unavailable'])
+def test_first_preview_verifies_managed_endpoint_without_client_setup(tmp_path,trust):
+    host = 'fixture.invalid'
+    node = Machine(id='fixture',mode='ssh',ssh_alias=host,ssh_user='worker',
+                   ssh_auth_mode='managed',expected_host_id='a'*32)
+    cfg = Config(data_dir=tmp_path,machines=(node,))
+    monitor = Monitor(cfg)
+    monitor.start_sampler = lambda *_: None
+    calls = []
+    pin = HostKey.parse(host,*key(9).split())
+    wrong = HostKey.parse(host,*key(8).split())
+
+    async def check(_monitor, destination, **request):
+        calls.append(request)
+        assert destination == dict(zip(('host','port','account','host_key','host_fp'),target(host=host,port=22)))
+        assert request['verify_endpoint'] and 'key' not in request
+        if trust == 'changed':
+            monitor.ssh_pins[node.history_key] = wrong.fingerprint
+        return {'state':'failed'} if trust == 'unavailable' else {'state':'observed','external':True,'platform':False}
+
+    monitor.ssh_grants.ssh = check
+    address = 'http://127.0.0.1'
+    app = create_app(cfg,monitor=monitor)
+    targets = '/api/ssh-grants/targets/fixture'
+    previews = '/api/ssh-grants/previews/fixture'
+    with TestClient(app,base_url=address,client=('127.0.0.1',50000)) as api:
+        if trust != 'missing':
+            monitor.managed_ssh.remember(wrong if trust == 'wrong' else pin)
+        monitor.ssh_pins[node.history_key] = pin.fingerprint
+        person = api.post('/api/people',json={'name':'Fixture'}).raise_for_status().json()['id']
+        api.post(f'/api/ssh-grants/keys/{person}',json={'public_key':key(1)}).raise_for_status()
+        api.put('/api/machines/fixture/assignees',json={'person_ids':[person]}).raise_for_status()
+        details = {'action':'resend','person_ids':[person]}
+        assert api.post(previews,json=details).json()['detail']['code'] == 'target_ineligible'
+        monitor.source_observations['fixture'] = SourceObservation(BOOT,'host',None,monitor.clock())
+        context = api.get(targets).raise_for_status().json()
+        assert context['can_manage'] and context['eligible'] and context['target'] is None
+        assert context['can_verify_on_preview'] == (trust not in ('missing','wrong'))
+        assert not calls
+        remote = TestClient(app,base_url=address,client=('192.0.2.8',50001))
+        assert remote.post(previews,json=details).status_code == 403
+        assert not calls
+        first = api.post(previews,json=details)
+        if trust != 'valid':
+            assert first.status_code == 409
+            expected = 'target_endpoint_unavailable' if trust == 'unavailable' else 'target_verification_required'
+            assert first.json()['detail']['code'] == expected
+            assert len(calls) == int(trust in ('changed','unavailable'))
+            assert api.get(targets).json()['target'] is None
+        else:
+            assert len(first.raise_for_status().json()['keys']) == 1
+            assert api.get(targets).json()['writable']
+            api.post(previews,json=details).raise_for_status()
+            api.delete(targets,headers={'content-type':'application/json'}).raise_for_status()
+            assert api.post(previews,json=details).status_code == 409
+            assert len(calls) == 1
+        assert api.get('/api/ssh-grants/history').json()['slots'] == []
+
+
 def test_host_pin_change_keeps_old_identity_even_when_address_is_reused(local):
     _,store,alice,_,_,_,_ = local
     confirm(store,'assign',[alice])
     old_job = store.begin()
-    store.set_target('machine',target(n=8),True)
+    store.set_target('machine',target(n=8))
     with pytest.raises(GrantError) as ex:
         confirm(store,'resend',[alice])
     unauthorized(ex,'grant_in_flight')
@@ -530,12 +571,12 @@ async def test_real_projection_epoch_and_sending_recheck(tmp_path):
         grants = monitor.ssh_grants
         store = grants.store
         with pytest.raises(GrantError) as ex:
-            store.set_target('z',target(),True)
+            store.set_target('z',target())
         unauthorized(ex,'target_ineligible')
         now = monitor.clock()
         await grants.observe(host,SourceObservation(BOOT,'host',None,now))
         await grants.observe(second,SourceObservation(BOOT,'container','b'*64,now))
-        store.set_target('z',target(),True)
+        store.set_target('z',target())
         person = (await monitor.save_person('Temporary'))['id']
         store.add_key(person,*ed25519(key(1)),'')
         preview = store.preview('z','assign',[person])
@@ -605,7 +646,7 @@ async def test_monitor_publishes_grant_observation_with_idle_override(tmp_path, 
         result = await sample(host)
         assert result['sample_idle_memory_configuration']['source']['scope'] == layer
         assert store.context(host.id)['eligible']
-        store.set_target(host.id,target(),True)
+        store.set_target(host.id,target())
         person = (await monitor.save_person('Temporary'))['id']
         store.add_key(person,*ed25519(key(1)),'')
         preview = store.preview(host.id,'assign',[person])
@@ -722,7 +763,7 @@ async def test_legacy_tick_without_scope_cannot_seed_host_authorization(tmp_path
             legacy.append(node.history_key,'fixture',dict(observed_at=now-1_000,received_at=now-1_000,
                           source='ssh',boot=BOOT,status='normal',metrics=metrics))
         with legacy.connect() as db:
-            drop_v17_fixture_tables(db)
+            drop_grant_fixture_tables(db)
             db.execute('PRAGMA user_version=16')
     finally:
         legacy.close()
@@ -736,7 +777,7 @@ async def test_legacy_tick_without_scope_cannot_seed_host_authorization(tmp_path
         assert stored_observation(monitor,old) is None
         assert not store.context(old.id)['eligible']
         with pytest.raises(GrantError) as ex:
-            store.set_target(old.id,target(),True)
+            store.set_target(old.id,target())
         unauthorized(ex,'target_ineligible')
         assert stored_observation(monitor,verified).scope == 'host'
         assert store.context(verified.id)['eligible']
@@ -754,7 +795,7 @@ async def test_projection_outage_is_not_an_aba_escape(tmp_path):
         grants, now = monitor.ssh_grants, monitor.clock()
         store = grants.store
         await grants.observe(host,SourceObservation(BOOT,'host',None,now))
-        store.set_target('host',target(),True)
+        store.set_target('host',target())
         person = (await monitor.save_person('Temporary'))['id']
         store.add_key(person,*ed25519(key(1)),'')
         p = store.preview('host','assign',[person])

@@ -10,10 +10,10 @@ GRANT_SCHEMA = (
     """CREATE TABLE ssh_grant_targets (
         generation INTEGER PRIMARY KEY REFERENCES ssh_grant_sources(generation),
         host TEXT NOT NULL, port INTEGER NOT NULL, account TEXT NOT NULL, host_key TEXT NOT NULL,
-        host_fp TEXT NOT NULL, enabled INTEGER NOT NULL, suspended INTEGER NOT NULL DEFAULT 0,
+        host_fp TEXT NOT NULL, verified INTEGER NOT NULL, suspended INTEGER NOT NULL DEFAULT 0,
         version INTEGER NOT NULL DEFAULT 1)""",
-    """CREATE UNIQUE INDEX ssh_grant_active_pin ON ssh_grant_targets(host_fp,account) WHERE enabled=1""",
-    """CREATE UNIQUE INDEX ssh_grant_active_endpoint ON ssh_grant_targets(host,port,account) WHERE enabled=1""",
+    """CREATE UNIQUE INDEX ssh_grant_active_pin ON ssh_grant_targets(host_fp,account) WHERE verified=1""",
+    """CREATE UNIQUE INDEX ssh_grant_active_endpoint ON ssh_grant_targets(host,port,account) WHERE verified=1""",
     """CREATE TABLE ssh_grant_key_sets (person INTEGER PRIMARY KEY, version INTEGER NOT NULL)""",
     """CREATE TABLE ssh_grant_keys (
         id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL, fingerprint TEXT NOT NULL,

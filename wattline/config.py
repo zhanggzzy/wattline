@@ -1,5 +1,4 @@
 from ipaddress import ip_address
-import logging
 from pathlib import Path
 import os
 import stat
@@ -345,16 +344,6 @@ class Config(BaseModel):
     def probe_timeout(self, connect_timeout):
         extra = max(0, (connect_timeout or DEFAULT_SSH_CONNECT_TIMEOUT) - DEFAULT_SSH_CONNECT_TIMEOUT)
         return self.timeout_seconds + extra
-
-    @model_validator(mode='before')
-    @classmethod
-    def discard_legacy_ssh_grant_options(cls, values):
-        obsolete = {'ssh_grants_enabled', 'ssh_grants_identity_file'}
-        if isinstance(values, dict) and obsolete & values.keys():
-            logging.getLogger(__name__).warning(
-                'Ignoring deprecated SSH grant options; remove them and reverify migrated SSH targets')
-            return {key: value for key, value in values.items() if key not in obsolete}
-        return values
 
     @model_validator(mode='after')
     def validate_monitor(self):

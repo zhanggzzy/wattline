@@ -13,6 +13,7 @@ from .ssh_grant_schema import GRANT_INDEXES, GRANT_SCHEMA, GRANT_TABLES
 
 
 SCHEMA_VERSION = 18
+LAST_PRE_GRANT_SCHEMA = 16
 GPU_DESCRIPTOR_FIELDS = ('index','name','bus_id','memory_total_mib')
 GPU_SAMPLE_FIELDS = ('utilization_percent','memory_used_mib','temperature_c','power_w',
                      'power_kind','power_limit_w','state','process_visibility')
@@ -92,7 +93,7 @@ def verify_schema_invariants(db, version):
     if version >= 16:
         tables.update(('work_tasks','resource_tasks'))
         indexes.add('resource_tasks_task')
-    if version >= 17:
+    if version >= 18:
         tables.update(GRANT_TABLES)
         indexes.update(GRANT_INDEXES)
     required = {('table', name) for name in tables} | {('index', name) for name in indexes}
@@ -134,7 +135,7 @@ def prepare_schema(db, clock=now_ms):
     verify_schema_invariants(db, version)
     if version == SCHEMA_VERSION:
         return
-    if version not in (0, *range(2, SCHEMA_VERSION)):
+    if version != 0 and not 2 <= version <= LAST_PRE_GRANT_SCHEMA:
         raise IncompatibleSchema('监控历史库版本不受支持')
     if version == 0:
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -185,15 +186,8 @@ def prepare_schema(db, clock=now_ms):
     if version < 16:
         for statement in TASK_SCHEMA:
             db.execute(statement)
-    if version < 17:
-        for statement in GRANT_SCHEMA:
-            db.execute(statement)
-    if version < 18:
-        # The old flag only meant the endpoint was verified with a different
-        # SSH identity. Keep the pin for review, but require new verification.
-        db.execute('ALTER TABLE ssh_grant_targets RENAME COLUMN enabled TO verified')
-        db.execute('UPDATE ssh_grant_targets SET suspended=1,version=version+1')
-        db.execute('DELETE FROM ssh_grant_previews')
+    for statement in GRANT_SCHEMA:
+        db.execute(statement)
     verify_schema_invariants(db, SCHEMA_VERSION)
     db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 

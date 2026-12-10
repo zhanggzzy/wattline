@@ -1,5 +1,4 @@
-"""Linux forced command. Install and configure as root; execute as the target user."""
-import argparse
+"""Authorization file operations for the restricted Linux platform entry."""
 from contextlib import contextmanager
 import fcntl
 import json
@@ -11,7 +10,6 @@ import secrets
 import stat
 import sys
 
-from .ssh_grant_transport import REMOTE_COMMAND
 from .ssh_public_key import FINGERPRINT, openssh_fingerprints, person_public_key, public_material
 
 MAX_FILE = 1024 * 1024
@@ -242,14 +240,3 @@ def serve(args, *, inspect_only=False):
         response = {'state':'failed'}
     print(json.dumps(response,separators=(',',':')),flush=True)
     return 0
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    authorization_arguments(parser)
-    args = parser.parse_args()
-    return serve(args) if os.environ.get('SSH_ORIGINAL_COMMAND') == REMOTE_COMMAND else 1
-
-
-if __name__ == '__main__':
-    sys.exit(main())

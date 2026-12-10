@@ -81,7 +81,6 @@ class TargetInput(Input):
     port: int = Field(default=22, strict=True, ge=1, le=65535)
     account: str = Field(pattern=r'^[a-z_][a-z0-9_-]{0,31}$')
     host_key: str = Field(max_length=4096)
-    verified: StrictBool = False
 
     def endpoint(self):
         if self.account in ('root', 'sudo') or not clean(self.host_key):
@@ -199,18 +198,18 @@ class GrantStore:
     def target_for(db, generation):
         return one(db, 'SELECT * FROM ssh_grant_targets WHERE generation=?', (generation,))
 
-    def target_epoch(self, db, source, verified):
+    def target_epoch(self, db, source):
         row = self.source(db, source)
         if row is None:
             raise GrantError('source_missing', 404)
-        if not row['eligible'] or not verified:
-            raise GrantError('target_ineligible' if not row['eligible'] else 'target_verification_required')
+        if not row['eligible']:
+            raise GrantError('target_ineligible')
         target = self.target_for(db, row['generation'])
         return row['generation'], row['version'], target['version'] if target else None
 
-    def candidate_epoch(self, source, verified):
+    def candidate_epoch(self, source):
         with self.transaction(read=True) as db:
-            return self.target_epoch(db, source, verified)
+            return self.target_epoch(db, source)
 
     @staticmethod
     def bump_sibling_sources(db, source, projection):
@@ -219,9 +218,9 @@ class GrantStore:
             if member != source:
                 db.execute('UPDATE ssh_grant_sources SET version=version+1 WHERE source=? AND retired=0', (member,))
 
-    def set_target(self, source, endpoint, verified, expected_epoch=None):
+    def set_target(self, source, endpoint, expected_epoch=None):
         with self.transaction() as db:
-            epoch = self.target_epoch(db, source, verified)
+            epoch = self.target_epoch(db, source)
             if expected_epoch is not None and epoch != expected_epoch:
                 raise GrantError('target_verification_required')
             generation = epoch[0]

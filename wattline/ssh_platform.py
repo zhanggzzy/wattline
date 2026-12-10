@@ -1,6 +1,5 @@
 """Restricted Linux OpenSSH entry for the single Wattline platform key."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,9 +12,6 @@ from . import host_probe, ssh_grant_helper
 from .ssh_grant_transport import REMOTE_COMMAND, VERIFY_COMMAND
 
 
-# Allows rolling forward the target first from AN-380. Only the exact known
-# probe invocation is accepted, and only the installed probe is executed.
-AN380_PROBE = 'aa582245704abed4594746548760c38c6c2fd679d58e536b081de46566cb8275'
 SESSION = re.compile(r'-session ([0-9]{1,3}(?:\.[0-9]{1,16})?)')
 
 
@@ -26,8 +22,7 @@ def probe_request(original):
     if not separator:
         return None
     script = Path(host_probe.__file__).read_text(encoding='utf-8')
-    if (prefix != shlex.join(['python3', '-c', script])
-            and hashlib.sha256(os.fsencode(prefix)).hexdigest() != AN380_PROBE):
+    if prefix != shlex.join(['python3', '-c', script]):
         return None
     if mode == '':
         return 'sample', None

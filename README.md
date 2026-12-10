@@ -55,9 +55,11 @@ corresponding public key from the target account yourself. The managed public
 key is `data_dir/ssh/id_ed25519.pub`.
 
 For verified Linux targets that also provision people’s SSH keys, collection
-and explicit provisioning use this same platform key. No feature flag is
-required. See [person SSH grants](docs/person-ssh-grants.md) for target trust,
-the one-line restricted authorization and migration from the old dual-key setup.
+and explicit provisioning use this same platform key. Open SSH management
+directly from the machine, with no feature flag or verification checkbox.
+Wattline checks the trusted host and restricted entry before the first grant
+and sends only keys confirmed in a preview. See
+[person SSH grants](docs/person-ssh-grants.md) for setup and target trust.
 
 The example configuration starts with an empty machine list. Machine settings and monitoring samples are stored under the configured data directory. Relative paths are resolved from the JSON configuration file.
 
@@ -328,6 +330,7 @@ node tools/test_i18n.cjs
 python tools/browser_smoke.py
 python tools/resource_browser_smoke.py
 python tools/planning_browser_smoke.py
+python tools/ssh_grants_browser_smoke.py
 ~~~
 
 Screenshots are written to the ignored `artifacts/` directory. An existing

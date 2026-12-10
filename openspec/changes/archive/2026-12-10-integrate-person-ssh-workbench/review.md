@@ -1,0 +1,7 @@
+# Independent main integration review · AN-380
+
+AN-389 (Reviewer-DeepSeek) blocked original merge candidate `17c98f8177bfa89c2c7ba69a84d213a2826b8ecb` because overridden probe memory tolerance prevented publishing source observations and eligibility. The merge conflict resolutions themselves were independently checked. AN-392 fixed the regression.
+
+AN-391 (Reviewer-DeepSeek, configured `deepseek/deepseek-flash`) approved the exact repaired candidate on 2026-12-10: commit `7a7947351968d5f43fa4ff96e2c6a45e3f196a6a`, tree `3429939d49a224cf8e24274c9895c34b35eb3eb0`, parent `17c98f8177bfa89c2c7ba69a84d213a2826b8ecb`. The reviewer imported the bundle independently and confirmed the original candidate failed six regression checks and the repaired candidate passed all seven selected checks. Independent probes covered global/room/cluster overrides, persisted boot/scope, host eligibility and stale samples. Independent reproduction also passed the 234-test suite, four Chromium checks, isolated Linux OpenSSH login and OpenSpec strict (22 main specs). See the final comment on AN-391 for exact review evidence.
+
+The remaining documented compatibility difference is that old telemetry without scope does not establish host authorization; wait for a fresh qualifying sample. The independent run did not test live nodes, credentials, deployment, rollback or other browser engines. Mika verified the candidate, tree and ancestry before archiving. The archive commit does not change source, tests or runtime configuration relative to the independently reviewed candidate.

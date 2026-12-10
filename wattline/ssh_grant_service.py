@@ -45,7 +45,8 @@ class SSHGrants:
 
     async def sync(self, observation=None):
         states = self.projection()
-        if states == self.last_projection and not self.dirty_projection:
+        # Boot can change without altering membership or eligibility.
+        if observation is None and states == self.last_projection and not self.dirty_projection:
             return
         previous = self.last_projection or {}
         try:
@@ -66,15 +67,14 @@ class SSHGrants:
 
     async def observe(self, machine, observation):
         monitor = self.monitor
-        old = monitor.source_observations.get(machine.id)
-        if old and (old.boot, old.scope) == (observation.boot, observation.scope):
-            monitor.source_observations[machine.id] = observation
-            return
         async with monitor.settings_lock:
-            if monitor.machines.get(machine.id) != machine:
-                return
+            # The probe's original registration must still be current, even for
+            # an identical replacement or a sample that does not change scope or boot.
+            if monitor.machines.get(machine.id) is not machine:
+                return False
+            old = monitor.source_observations.get(machine.id)
             monitor.source_observations[machine.id] = observation
-            if monitor.registry_loaded:
+            if monitor.registry_loaded and (old is None or (old.boot, old.scope) != (observation.boot, observation.scope)):
                 try:
                     await self.sync((machine.history_key, observation.boot, observation.scope,
                                      observation.container_id, observation.at))
@@ -82,6 +82,7 @@ class SSHGrants:
                     # The in-memory change cannot go unnoticed by the worker. Its next
                     # authorization call must flush the new projection before dispatch.
                     monitor.storage_failure(error)
+            return True
 
     async def start(self):
         await self.sync()

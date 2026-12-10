@@ -1125,19 +1125,29 @@ class Monitor:
             async with self.slots:
                 machine = self.machines[machine.id]
                 snapshot = await self.observe_scheduled(machine, polling_ssh)
-            self.latest[machine.id] = snapshot
-            try:
-                if not self.history_ok:
-                    await self.write(self.history.prepare)
-                await self.write(self.history.append, machine.history_key, epoch,
-                                 dict(snapshot, alert_event=self.compute_alert(machine, snapshot)))
-                self.history_ok = True
-                self.history_error_reported = False
-            except (OSError, sqlite3.Error, HistoryInUse) as error:
-                self.storage_failure(error)
+            if self.can_publish_sample_metrics(machine):
+                self.latest[machine.id] = snapshot
+            # A superseded configuration may still supply display metrics, but
+            # must not enter history where a tick can seed source evidence.
+            if self.machines.get(machine.id) is machine:
+                try:
+                    if not self.history_ok:
+                        await self.write(self.history.prepare)
+                    await self.write(self.history.append, machine.history_key, epoch,
+                                     dict(snapshot, alert_event=self.compute_alert(machine, snapshot)))
+                    self.history_ok = True
+                    self.history_error_reported = False
+                except (OSError, sqlite3.Error, HistoryInUse) as error:
+                    self.storage_failure(error)
             # Keep the per-machine cadence and skip missed slots instead of queueing retries.
             elapsed = self.monotonic()-next_due
             next_due += interval*(1+math.floor(max(0, elapsed)/interval))
+
+    def can_publish_sample_metrics(self, machine):
+        # Non-restarting settings edits keep the sampler. Removal and sampler
+        # replacement revoke ownership before cancelling the old task.
+        return (not self.registry_loaded or self.machines.get(machine.id) is machine
+                or self.samplers.get(machine.id) is asyncio.current_task())
 
     def set_inventory(self, machine, devices, *, complete):
         if devices or complete is True:
@@ -1153,7 +1163,7 @@ class Monitor:
         snapshot = {'observed_at':started, 'source':machine.mode, 'metrics':None}
         configuration = self.machine_idle_configuration(machine)
         snapshot['sample_idle_memory_configuration'] = configuration
-        machine = machine.model_copy(update={'idle_memory_tolerance_mib':configuration['effective']})
+        probe = machine.model_copy(update={'idle_memory_tolerance_mib':configuration['effective']})
         stale = round(self.stale_seconds(machine)*1000)
         if stale != round(self.config.stale_seconds*1000):
             snapshot['stale_ms'] = stale
@@ -1162,22 +1172,28 @@ class Monitor:
             kwargs = {'ssh_host_key':key} if key is not None else {}
             if polling_ssh is not None and key is None:
                 kwargs['polling_ssh'] = polling_ssh
-            data = await asyncio.wait_for(self.collector(machine, **kwargs), self.config.probe_timeout(machine.connect_timeout))
+            data = await asyncio.wait_for(self.collector(probe, **kwargs), self.config.probe_timeout(machine.connect_timeout))
+            if not self.can_publish_sample_metrics(machine):
+                return dict(snapshot, status='unknown', received_at=self.clock())
             if data.get('host_id') != machine.expected_host_id or not data.get('boot_id'):
                 raise CollectionError('unknown', '宿主身份或启动身份无法核实')
-            self.scopes[machine.id] = 'container' if data.get('scope') == 'container' else 'host'
+            scope = 'container' if data.get('scope') == 'container' else 'host'
             if machine.target_os == 'linux' and data.get('scope') in ('host', 'container'):
-                observation = SourceObservation.from_sample(data['boot_id'], self.scopes[machine.id],
+                observation = SourceObservation.from_sample(data['boot_id'], scope,
                                                             data.get('container_id'), started)
-                snapshot['source_observation'] = observation
-                await self.ssh_grants.observe(machine, observation)
+                if await self.ssh_grants.observe(machine, observation):
+                    snapshot['source_observation'] = observation
+                elif not self.can_publish_sample_metrics(machine):
+                    return dict(snapshot, status='unknown', received_at=self.clock())
+            if not self.registry_loaded or self.machines.get(machine.id) is machine:
+                self.scopes[machine.id] = scope
             if not has_usable_metrics(data):
                 if machine.target_os == 'windows' and 'gpu_inventory_complete' in data:
                     self.set_inventory(machine, [], complete=False)
                 raise CollectionError('unknown', '；'.join(data.get('warnings', [])) or '已选巡检项目暂无可读指标')
             boot, counters = data['boot_id'], data.get('cpu_ticks')
             container_cpu = data.get('container_cpu')
-            cpu_identity = (self.scopes[machine.id],data.get('cpu_count'))
+            cpu_identity = (scope,data.get('cpu_count'))
             if container_cpu:
                 cpu_identity += (container_cpu['group'],)
                 counters = container_cpu['observed_ns'], container_cpu['usage_ns']
@@ -1196,7 +1212,7 @@ class Monitor:
                         percent = cpu_percent(previous, counters)
             metrics = metrics_from(data, percent)
             network = interface_counters(data.get('network_counters')) if (
-                machine.target_os == 'linux' and self.scopes[machine.id] == 'host' and 'system' in machine.active_checks
+                machine.target_os == 'linux' and scope == 'host' and 'system' in machine.active_checks
             ) else None
             previous_network = self.network_baseline.pop(machine.id, None)
             if network is not None:
@@ -1219,7 +1235,7 @@ class Monitor:
         except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError) as error:
             log.warning('机器 %s 返回不可用的采集字段 (%s)', machine.id, type(error).__name__)
             snapshot.update(status='unknown', reason='采集字段格式不可用')
-        if snapshot['metrics'] is None:
+        if snapshot['metrics'] is None and self.can_publish_sample_metrics(machine):
             self.cpu_baseline.pop(machine.id, None)
             self.network_baseline.pop(machine.id, None)
         snapshot['received_at'] = self.clock()

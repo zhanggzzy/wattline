@@ -46,13 +46,13 @@ async def test_machine_roster_uses_verified_boots_and_survives_collection_failur
     async def collect(source):
         if source.id in offline:
             raise CollectionError('offline', 'fixture')
-        scoped = source in (container,sibling)
-        gpus = [gpu('GPU-shared',100)] if source in (host,container) else []
-        if source == sibling:
+        scoped = source.id in (container.id,sibling.id)
+        gpus = [gpu('GPU-shared',100)] if source.id in (host.id,container.id) else []
+        if source.id == sibling.id:
             gpus = [gpu('GPU-second',50)]
-        return {'host_id':source.expected_host_id if source != mismatch else independent.expected_host_id,
+        return {'host_id':source.expected_host_id if source.id != mismatch.id else independent.expected_host_id,
                 'boot_id':boots[source.id], 'scope':'container' if scoped else 'host',
-                'container_id':CONTAINER_ID if source == container else None,
+                'container_id':CONTAINER_ID if source.id == container.id else None,
                 'cpu_count':2 if scoped else 16, 'gpus':gpus, 'gpu_inventory_complete':not scoped,
                 'memory':{'used_bytes':20 if scoped else 50, 'total_bytes':100 if scoped else 1000}}
 
@@ -61,7 +61,7 @@ async def test_machine_roster_uses_verified_boots_and_survives_collection_failur
 
     async def sample(*nodes):
         for source in nodes:
-            result = await monitor.observe(source)
+            result = await monitor.observe(monitor.machines[source.id])
             monitor.latest[source.id] = result
             monitor.history.append(source.history_key, 'fixture', result)
 

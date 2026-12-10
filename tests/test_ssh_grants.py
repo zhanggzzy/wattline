@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import sqlite3
 import subprocess
@@ -7,7 +8,8 @@ from fastapi.testclient import TestClient
 
 from legacy_fixture import drop_v17_fixture_tables
 from wattline.app import create_app
-from wattline.config import Config, Machine
+from wattline.config import Config, GlobalConfiguration, Machine, MachineSettings
+from wattline.groups import ClusterSettings, ResourceLocation, RoomSettings
 from wattline.history import History
 from wattline.history_schema import SCHEMA_VERSION
 from wattline.machine_views import SourceObservation
@@ -18,6 +20,19 @@ from wattline.ssh_grants import KEY_PREFIX, GrantError, GrantStore, ReconcileInp
 from wattline.ssh_public_key import person_public_key
 
 BOOT = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+REBOOT = 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb'
+
+
+def probe_data(node, boot=BOOT, scope='host'):
+    return {'host_id':node.expected_host_id, 'boot_id':boot, 'scope':scope,
+            'container_id':'c'*64 if scope == 'container' else None, 'cpu_count':8}
+
+
+def stored_observation(monitor, machine):
+    with monitor.history.connect(read=True) as db:
+        row = db.execute('SELECT boot,scope,container_id,at FROM machine_observations WHERE machine=?',
+                         (machine.history_key,)).fetchone()
+    return SourceObservation(*row) if row else None
 
 
 def key(n):
@@ -448,6 +463,186 @@ async def test_real_projection_epoch_and_sending_recheck(tmp_path):
         record = store.ledger(person,['z'],query='Temporary machine')['slots'][0]
         assert record['person_name']=='Temporary' and record['status']=='possible'
         assert store.ledger(query=record['fingerprint'])['slots'][0]['id']==record['id']
+    finally:
+        await monitor.close()
+
+
+@pytest.mark.parametrize('layer', ['global', 'room', 'cluster'])
+async def test_monitor_publishes_grant_observation_with_idle_override(tmp_path, layer):
+    host = Machine(id='host',mode='ssh',ssh_alias='host.invalid',expected_host_id='a'*32)
+    peer = Machine(id='peer',mode='ssh',ssh_alias='peer.invalid',expected_host_id='b'*32)
+    now = 1_800_000_000_000
+    boot, scope = BOOT, 'host'
+
+    async def collect(probe):
+        if probe.id == host.id:
+            assert probe is not host and probe.idle_memory_tolerance_mib == 512
+            return probe_data(probe, boot, scope)
+        return probe_data(probe, REBOOT, 'container')
+
+    monitor = Monitor(Config(data_dir=tmp_path,machines=(host,peer)),collect,lambda:now)
+    monitor.start_sampler = lambda *_: None
+    await monitor.load_registry()
+    store = monitor.ssh_grants.store
+
+    async def sample(source):
+        nonlocal now
+        now += 1_000
+        result = await monitor.observe(monitor.machines[source.id])
+        assert result['status'] == 'normal'
+        assert result['source_observation'] == monitor.source_observations.get(source.id)
+        assert stored_observation(monitor, source) == result['source_observation']
+        return result
+
+    try:
+        if layer == 'global':
+            await monitor.configure_global(GlobalConfiguration(idle_memory_tolerance_mib=512))
+        elif layer == 'room':
+            room = await monitor.save_group('room',RoomSettings(name='Fixture',idle_memory_tolerance_mib=512))
+            await monitor.place_resource(host.id,ResourceLocation(room_id=room['id']))
+        else:
+            await monitor.save_group('cluster',ClusterSettings(name='Fixture',members=(host.id,),
+                                                               idle_memory_tolerance_mib=512))
+        assert monitor.machines[host.id].idle_memory_tolerance_mib == 256
+        assert not store.context(host.id)['eligible']
+        result = await sample(host)
+        assert result['sample_idle_memory_configuration']['source']['scope'] == layer
+        assert store.context(host.id)['eligible']
+        store.set_target(host.id,target(),True,True)
+        person = (await monitor.save_person('Temporary'))['id']
+        store.add_key(person,*ed25519(key(1)),'')
+        preview = store.preview(host.id,'assign',[person])
+
+        # A standalone reboot changes persisted observations but not the grant projection.
+        boot = REBOOT
+        await sample(host)
+        store.confirm(preview['preview_id'],{host.id:'Fixture'})
+        await sample(peer)
+        assert monitor.machine_sources(host.id) == [host, peer]
+        assert store.context(host.id)['sources'] == sorted((host.id,peer.id))
+        assert store.context(host.id)['writable']
+        assert not store.context(peer.id)['eligible']
+
+        # Changing scope on the same boot revokes eligibility and suspends the binding.
+        scope = 'container'
+        await sample(host)
+        assert not store.context(host.id)['eligible']
+        assert store.context(host.id)['target']['suspended']
+        boot, scope = BOOT, 'host'
+        await sample(host)
+        assert monitor.machine_sources(host.id) == [host]
+        assert store.context(host.id)['sources'] == [host.id]
+        assert store.context(host.id)['eligible']
+        assert not store.context(host.id)['writable']  # Explicit re-enable is still required.
+    finally:
+        await monitor.close()
+
+
+@pytest.mark.parametrize('change', ['updated','deleted','reregistered'])
+async def test_scheduled_monitor_discards_observation_from_superseded_registration(tmp_path, change):
+    host = Machine(id='host',mode='ssh',ssh_alias='host.invalid',expected_host_id='a'*32)
+    now = 1_800_000_000_000
+    started, release = asyncio.Event(), asyncio.Event()
+    is_delayed = False
+
+    async def collect(node):
+        if is_delayed:
+            started.set()
+            await release.wait()
+        return probe_data(node)
+
+    async def one_sample(_delay):
+        if started.is_set():
+            raise asyncio.CancelledError
+
+    monitor = Monitor(Config(data_dir=tmp_path),collect,lambda:now,sleep=one_sample)
+    monitor.start_sampler = lambda *_: None
+    await monitor.load_registry()
+    store = monitor.ssh_grants.store
+
+    async def register():
+        async with monitor.settings_lock:
+            await monitor.save_settings(host,MachineSettings(),registration=host.model_dump_json())
+        return monitor.machines[host.id]
+
+    pending = None
+    try:
+        registered = await register()
+        generation = store.context(host.id)['generation']
+        before = (await monitor.observe(registered))['source_observation']
+        now += 1_000
+        is_delayed = True
+        pending = asyncio.create_task(monitor.sample_machine(registered,None))
+        if change == 'updated':
+            monitor.samplers[host.id] = pending  # A settings-only edit keeps the active sampler.
+        await asyncio.wait_for(started.wait(),5)
+        if change == 'updated':
+            await monitor.configure(host.id,MachineSettings(machine_description='updated during probe'))
+            assert monitor.machines[host.id] != registered
+        else:
+            await monitor.remove(host.id)
+            if change == 'reregistered':
+                replacement = await register()
+                assert replacement == registered and replacement is not registered
+                assert store.context(host.id)['generation'] != generation
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(pending,5)
+        with monitor.history.connect(read=True) as db:
+            assert db.execute('SELECT count(*) FROM host_ticks').fetchone()[0] == 0
+        if change == 'updated':
+            assert monitor.latest[host.id]['metrics']['cpu_count'] == 8
+            assert 'source_observation' not in monitor.latest[host.id]
+            assert monitor.source_observations.get(host.id) == before
+            assert stored_observation(monitor,host) == before
+            assert store.context(host.id)['eligible']
+        else:
+            assert host.id not in monitor.latest
+            assert host.id not in monitor.scopes
+            assert host.id not in monitor.source_observations
+            assert stored_observation(monitor,host) is None
+            if change == 'reregistered':
+                assert not store.context(host.id)['eligible']
+            else:
+                with pytest.raises(GrantError) as ex:
+                    store.context(host.id)
+                unauthorized(ex,'source_missing')
+    finally:
+        if pending is not None:
+            pending.cancel()
+            await asyncio.gather(pending,return_exceptions=True)
+        await monitor.close()
+
+
+async def test_legacy_tick_without_scope_cannot_seed_host_authorization(tmp_path):
+    old = Machine(id='old',mode='ssh',ssh_alias='old.invalid',expected_host_id='a'*32)
+    verified = Machine(id='verified',mode='ssh',ssh_alias='verified.invalid',expected_host_id='b'*32)
+    now = 1_800_000_000_000
+    legacy = History(tmp_path,lambda:now)
+    legacy.prepare()
+    try:
+        for node, metrics in ((old,{}),(verified,{'scope':'host'})):
+            legacy.append(node.history_key,'fixture',dict(observed_at=now-1_000,received_at=now-1_000,
+                          source='ssh',boot=BOOT,status='normal',metrics=metrics))
+        with legacy.connect() as db:
+            drop_v17_fixture_tables(db)
+            db.execute('PRAGMA user_version=16')
+    finally:
+        legacy.close()
+
+    monitor = Monitor(Config(data_dir=tmp_path,machines=(old,verified)),clock=lambda:now)
+    monitor.start_sampler = lambda *_: None
+    try:
+        await monitor.load_registry()
+        store = monitor.ssh_grants.store
+        assert set(monitor.machine_roster()) == {old.id,verified.id}
+        assert stored_observation(monitor,old) is None
+        assert not store.context(old.id)['eligible']
+        with pytest.raises(GrantError) as ex:
+            store.set_target(old.id,target(),True,True)
+        unauthorized(ex,'target_ineligible')
+        assert stored_observation(monitor,verified).scope == 'host'
+        assert store.context(verified.id)['eligible']
     finally:
         await monitor.close()
 

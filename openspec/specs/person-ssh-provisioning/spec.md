@@ -23,7 +23,7 @@ People SHALL support multiple ordinary single-line OpenSSH public keys recognize
 
 ### Requirement: Explicit host-source target binding
 
-Only a current primary Linux SSH compute source with positive host-scope observations SHALL qualify. A binding SHALL pin the host, port, non-privileged account and host public key to a durable registration generation. Verifying the target SHALL require working read-only access to the restricted endpoint with the shared key, without sending a person key.
+Only a current primary Linux SSH compute source with positive host-scope observations SHALL qualify. A binding SHALL pin its endpoint, non-privileged account and host public key to a durable registration generation. The server SHALL verify the pinned restricted entry with the shared key without sending any person key. The client SHALL NOT assert verification.
 
 #### Scenario: Projection or endpoint changes
 - **WHEN** source membership, primary source, host eligibility or binding changes
@@ -32,8 +32,13 @@ Only a current primary Linux SSH compute source with positive host-scope observa
 - **AND** conflicting active endpoints or multiple effective bindings block writes; replacing an endpoint retains the old slot
 
 #### Scenario: Unverified or unsupported target
-- **WHEN** a source is ineligible, has no verified endpoint, or the restricted helper cannot prove access with exactly one shared platform authorization in its checked files
+- **WHEN** a source is ineligible, lacks trusted target information, or the restricted helper cannot prove access with exactly one shared platform authorization in its checked files
 - **THEN** verification or grant preview is denied without a person-key write
+
+#### Scenario: Save target details
+- **WHEN** a trusted operator saves the endpoint and independently obtained host public key
+- **THEN** Wattline checks the pinned host and restricted entry before recording the binding
+- **AND** the form and API require no verification flag and the check does not write a person key
 
 ### Requirement: Atomic exact preview and confirmation
 
@@ -104,6 +109,11 @@ Provisioning SHALL be available without an instance or target feature switch. Ma
 - **WHEN** an unauthenticated remote client uses the ordinary HTTP dashboard
 - **THEN** remote authorization management writes are denied
 
+#### Scenario: First preview with managed SSH trust
+- **WHEN** a trusted operator requests an explicit preview on an eligible machine with no binding and existing matching managed SSH host trust
+- **THEN** Wattline uses that endpoint and host pin to check the restricted entry and build the preview
+- **AND** the operator does not repeat setup or send a key before confirming the preview
+
 ### Requirement: One platform authorization on a dual-function Linux target
 
 When a target provides both functions, a single restricted authorization of the same Wattline SSH key SHALL support collection and explicit grants to the fixed non-root account. The target SHALL accept only fixed probe and grant operations for that authorization, without arbitrary commands or forwarding. People SHALL use their own private keys for login.
@@ -117,12 +127,3 @@ When a target provides both functions, a single restricted authorization of the 
 - **WHEN** a target still has its existing collection-only layout
 - **THEN** collection still works and the target does not gain a Wattline grant route
 - **AND** the unsupported grant endpoint cannot be verified
-
-### Requirement: No delivery when upgrading from separate provisioning credentials
-
-Wattline SHALL ignore legacy grant options, invalidate old previews, and require new verification of old target bindings with the shared platform key. Operators SHALL manually reconcile legacy platform authorizations. Wattline SHALL NOT add or remove remote platform or person authorizations at upgrade.
-
-#### Scenario: Start with a previously enabled dual-key configuration
-- **WHEN** the upgraded controller still has a separate grant identity configured
-- **THEN** existing collection and grant history remain available, old queued writes are cancelled before dispatch, and sending attempts remain uncertain
-- **AND** explicit operator migration is required before new grants

@@ -12,7 +12,7 @@
 
 ## 3. Independent review
 
-- [ ] 3.1 Independently review the candidate and repeat the acceptance checks (AN-410).
+- [x] 3.1 Independently review the candidate and repeat the acceptance checks (AN-410). See [review and closeout](review-closeout.md).
 
 ## Workflow follow-up
 

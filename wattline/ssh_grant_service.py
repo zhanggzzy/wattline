@@ -3,7 +3,8 @@ import asyncio
 import logging
 import sqlite3
 
-from .ssh_grants import GrantError, GrantStore
+from .managed_ssh import EnrollmentError
+from .ssh_grants import GrantError, GrantStore, ed25519
 from .ssh_grant_transport import grant_ssh
 
 
@@ -20,14 +21,6 @@ class SSHGrants:
         self.suspend_projection = set()
         self.wake = asyncio.Event()
         self.ssh = grant_ssh
-
-    @property
-    def enabled(self):
-        return self.monitor.config.ssh_grants_enabled
-
-    def require_enabled(self, *, confirmation=False):
-        if not self.enabled:
-            raise GrantError('provisioning_disabled', 409 if confirmation else 403)
 
     def projection(self):
         monitor = self.monitor
@@ -86,9 +79,8 @@ class SSHGrants:
 
     async def start(self):
         await self.sync()
-        await self.monitor.write(self.store.recover, self.enabled)
-        if self.enabled:
-            self.worker = asyncio.create_task(self.run(), name='ssh-grants:dispatch')
+        await self.monitor.write(self.store.recover)
+        self.worker = asyncio.create_task(self.run(), name='ssh-grants:dispatch')
 
     async def run(self):
         monitor = self.monitor
@@ -97,7 +89,7 @@ class SSHGrants:
             try:
                 async with monitor.settings_lock:
                     await self.sync()
-                    job = await monitor.write(self.store.begin, self.enabled)
+                    job = await monitor.write(self.store.begin)
                 if job is not None:
                     if job:
                         await self.execute(job)
@@ -105,7 +97,8 @@ class SSHGrants:
             except (OSError, sqlite3.Error) as error:
                 log.warning('SSH grant persistence unavailable (%s)', type(error).__name__)
             try:
-                await asyncio.wait_for(self.wake.wait(), 1)
+                async with asyncio.timeout(1):
+                    await self.wake.wait()
             except TimeoutError:
                 pass
 
@@ -116,8 +109,8 @@ class SSHGrants:
         try:
             async with self.monitor.settings_lock:
                 await self.sync()
-                valid = self.enabled and await self.monitor.write(self.store.still_authorized, job['job'])
-            if valid and self.enabled:
+                valid = await self.monitor.write(self.store.still_authorized, job['job'])
+            if valid:
                 response = await self.ssh(self.monitor, job['target'], key=job['key'], marker=job['marker'])
                 result, external = response['state'], response.get('external', False)
         finally:
@@ -135,21 +128,34 @@ class SSHGrants:
                     await asyncio.sleep(1)
 
     async def mutate(self, method, *args, target=False):
-        self.require_enabled()
         async with self.monitor.settings_lock:
-            self.require_enabled()
             if target:
                 await self.sync()
             result = await self.monitor.write(method, *args)
             self.wake.set()
             return result
 
+    async def bind_target(self, source, endpoint, verified):
+        monitor = self.monitor
+        async with monitor.settings_lock:
+            await self.sync()
+            epoch = await monitor.write(self.store.candidate_epoch,source,verified)
+        try:
+            monitor.managed_ssh.require_ready()
+            _, fingerprint = ed25519(monitor.managed_ssh.public.read_text(encoding='ascii').strip())
+        except (OSError, ValueError, EnrollmentError):
+            raise GrantError('provisioning_unavailable',503) from None
+        target = dict(zip(('host','port','account','host_key','host_fp'),endpoint,strict=True))
+        evidence = await self.ssh(monitor,target,fingerprint=fingerprint,verify_endpoint=True)
+        if evidence['state'] != 'observed' or not evidence.get('external') or evidence.get('platform'):
+            raise GrantError('target_endpoint_unavailable')
+        return await self.mutate(self.store.set_target,source,endpoint,verified,epoch,target=True)
+
     async def confirm(self, token):
         from .service import wait_for_work
 
         monitor = self.monitor
         async with monitor.settings_lock:
-            self.require_enabled(confirmation=True)
             await self.sync()
 
             async def save():
@@ -165,14 +171,11 @@ class SSHGrants:
             return await wait_for_work(asyncio.create_task(save()))
 
     async def verify(self, id, version):
-        self.require_enabled()
         # The read is tied to a ledger version, not to the live target. Old
         # endpoints must be dialled using their own fixed host identity.
         monitor = self.monitor
         slot = await monitor.write(self.store.read_verification, id, version)
-        self.require_enabled()
         evidence = await self.ssh(monitor, self.store.endpoint(slot), fingerprint=slot['fingerprint'])
-        self.require_enabled()
         if evidence['state'] != 'observed':
             raise GrantError('remote_verification_unavailable')
         return await monitor.write(reconcile_evidence, self.store, id, version, evidence)

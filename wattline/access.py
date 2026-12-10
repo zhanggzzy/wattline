@@ -73,6 +73,24 @@ def authorize_server(request, config):
     return None
 
 
+def trusted_ssh_management(request, config):
+    # Access middleware has already enforced Basic or private Serve.
+    if config.server is not None or config.viewer_password_file is not None:
+        return True
+    if not request.client:
+        return False
+    authority = HTTP_AUTHORITY.fullmatch(request.headers.get('host', ''))
+    if not authority:
+        return False
+    host = authority[1].lower()
+    try:
+        return ip_address(request.client.host).is_loopback and (
+            host == 'localhost' or ip_address(host.strip('[]')).is_loopback
+        )
+    except ValueError:
+        return False
+
+
 def archive_client(request, response, *, private_https):
     cookie = ARCHIVE_COOKIE if private_https else HTTP_ARCHIVE_COOKIE
     token = request.cookies.get(cookie, '')

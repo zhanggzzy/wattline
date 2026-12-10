@@ -10,11 +10,11 @@
   const h = value => escape(String(value ?? ''));
   const tr = (key, params) => h(t(key, params));
   const button = (label, data, value = '') => `<button class="control" type="button" data-${data}="${h(value)}">${tr(label)}</button>`;
-  const enabled = () => state.snapshot.ssh_grants?.enabled === true;
-  const warnings = new Set(['target_ineligible','target_disabled','target_ambiguous','target_duplicate',
+  const canManage = () => state.snapshot.ssh_grants?.can_manage === true;
+  const warnings = new Set(['target_ineligible','target_endpoint_unavailable','target_ambiguous','target_duplicate',
     'no_enabled_keys','preview_stale','prior_target_requires_review','grant_in_flight','key_owned',
     'key_duplicate','invalid_public_key','invalid_target','ledger_stale','writer_stop_required',
-    'remote_verification_unavailable','target_verification_required']);
+    'remote_verification_unavailable','target_verification_required','untrusted_management']);
   const showError = (node, err) => {
     node.hidden = false;
     node.textContent = t(warnings.has(err.message) ? 'grant_error_'+err.message : 'grant_error');
@@ -80,11 +80,11 @@
   function keyForm(data) {
     const keys = data.keys.map(key => `<li class="grant-wrap"><code>${h(key.fingerprint)}</code>
       <p>${h(key.note)} · ${tr(key.disabled_at === null ? 'grant_key_on' : 'grant_key_off')}</p>
-      ${data.enabled ? button(key.disabled_at === null ? 'grant_disable' : 'grant_enable','grant-switch',key.id) : ''}
+      ${data.can_manage ? button(key.disabled_at === null ? 'grant_disable' : 'grant_enable','grant-switch',key.id) : ''}
       </li>`).join('');
     return `<section class="configuration-section"><h3>${tr('grant_keys')}</h3>
       ${keys ? '<ul>'+keys+'</ul>' : '<p>'+tr('grant_no_keys')+'</p>'}
-      ${data.enabled ? `<form id="grant-key-form">
+      ${data.can_manage ? `<form id="grant-key-form">
         <label><span>${tr('grant_public_key')}</span><textarea name="key" rows="2" maxlength="4096" required></textarea></label>
         <label><span>${tr('grant_device_note')}</span><input name="note" maxlength="160"></label>
         <button class="control" type="submit">${tr('grant_add_key')}</button>
@@ -97,18 +97,17 @@
       ${sources.length>1 ? `<label><span>${tr('grant_source')}</span><select id="grant-source">
         ${sources.map(item=>`<option value="${h(item.id)}" ${source===item.id?'selected':''}>${h(item.name || item.label || item.id)}</option>`).join('')}</select></label>` : ''}
       <p>${tr(data.eligible ? 'grant_target_help' : 'grant_error_target_ineligible')}</p>
-      ${data.enabled && (data.eligible || data.target) ? `<form id="grant-target-form">
+      ${data.can_manage && data.eligible ? `<form id="grant-target-form">
         <label><span>${tr('grant_host')}</span><input name="host" value="${h(target.host)}" maxlength="128" required></label>
         <label><span>${tr('grant_port')}</span><input name="port" type="number" value="${h(target.port ?? 22)}" min="1" max="65535" required></label>
         <label><span>${tr('grant_account')}</span><input name="account" value="${h(target.account)}" maxlength="32" required></label>
         <label><span>${tr('grant_host_key')}</span><textarea name="host_key" maxlength="4096" rows="2" required>${h(target.host_key)}</textarea></label>
-        <label class="check-label"><input name="enabled" type="checkbox" ${target.enabled&&!target.suspended?'checked':''}
-          ${data.eligible?'':'disabled'}><span>${tr('grant_enable')}</span></label>
-        <label class="check-label"><input name="verified" type="checkbox"><span>${tr('grant_verified')}</span></label>
+        <label class="check-label"><input name="verified" type="checkbox" required><span>${tr('grant_verified')}</span></label>
         <button class="control" type="submit">${tr('save')}</button>
       </form>` : ''}
       ${data.connection ? connection(data.connection) : ''}
-      ${data.enabled && data.writable && machine.assigned_users?.length ? `<form id="grant-resend">
+      ${data.can_manage && target.verified ? button('grant_forget_target','grant-forget-target') : ''}
+      ${data.can_manage && data.writable && machine.assigned_users?.length ? `<form id="grant-resend">
         <fieldset class="assignee-options"><legend>${tr('grant_resend')}</legend>
         ${machine.assigned_users.map(person=>`<label class="check-label"><input type="checkbox" name="person" value="${h(person.id)}">
           <span>${h(person.name)}</span></label>`).join('')}</fieldset>
@@ -137,8 +136,8 @@
           ${slot.note ? '<br>'+h(slot.note) : ''}</p>` : ''}
         ${slot.evidence ? `<p>${tr(JSON.parse(slot.evidence).platform || JSON.parse(slot.evidence).external ?
            'grant_observed_present':'grant_observed_absent')}</p>` : ''}
-        <div class="people-actions">${enabled() ? button('grant_inspect','grant-inspect',slot.id) : ''}
-          ${['external','written','possible'].includes(slot.status) ? button('grant_removed','grant-removed',slot.id) : ''}</div>
+        <div class="people-actions">${canManage() ? button('grant_inspect','grant-inspect',slot.id) : ''}
+          ${canManage() && ['external','written','possible'].includes(slot.status) ? button('grant_removed','grant-removed',slot.id) : ''}</div>
         </li>`).join('')}</ul>` : `<p>${tr('grant_no_history')}</p>`}
       <div class="people-actions">${button('grant_refresh','grant-refresh')}
       ${data.next_before ? button('grant_older','grant-older',data.next_before) : ''}</div></section>`;
@@ -225,7 +224,7 @@
       } else if (form.id === 'grant-target-form') {
         await request('/targets/'+encodeURIComponent(context.source ?? context.machine.id),'PUT',{
           host:data.get('host'),port:Number(data.get('port')),account:data.get('account'),host_key:data.get('host_key'),
-          enabled:data.has('enabled'),verified:data.has('verified')});
+          verified:data.has('verified')});
       } else if (form.id === 'grant-resend') {
         await preview(context.machine.id,'resend',data.getAll('person').map(Number),'grant_resend');
         return;
@@ -245,6 +244,13 @@
     }
     selected.disabled = true;
     try {
+      if ('grantForgetTarget' in data) {
+        confirm('grant_forget_target', `<p>${tr('grant_forget_target_help')}</p>`, 'grant_forget_target', async () => {
+          await request('/targets/'+encodeURIComponent(context.source ?? context.machine.id),'DELETE');
+          await load();
+        });
+        return;
+      }
       if ('grantCopy' in data) {
         const value = context.detail.connection[data.grantCopy];
         if (navigator.clipboard && window.isSecureContext) {

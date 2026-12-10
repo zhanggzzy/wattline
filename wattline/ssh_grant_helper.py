@@ -73,9 +73,13 @@ def authorization_key(line):
     return public_material(field, re.split(r'[ \t]+',rest,maxsplit=1)[0], allow_certificate=True)
 
 
-def fingerprints(raw):
+def parsed_fingerprints(raw):
     keys = [key for line in raw.decode('utf-8').split('\n') if (key := authorization_key(line))]
-    return set(openssh_fingerprints(keys, allow_certificate=True))
+    return openssh_fingerprints(keys, allow_certificate=True)
+
+
+def fingerprints(raw):
+    return set(parsed_fingerprints(raw))
 
 
 def platform_keys(raw):
@@ -156,7 +160,7 @@ def restricted_keys(path):
         os.close(parent)
 
 
-def protocol(args, payload):
+def protocol(args, payload, *, verify_endpoint=False):
     op = payload.get('op')
     if op == 'grant' and payload.keys() == {'op','key','marker'}:
         key, fp = person_public_key(payload['key'])
@@ -174,10 +178,14 @@ def protocol(args, payload):
             # Parse every source before deciding whether to write. Never modify an
             # existing manual entry, even if its options restrict the same key.
             original = read_file(args.platform,directory,{uid})
-            outside = fingerprints(restricted_keys(args.restricted))
+            restricted = parsed_fingerprints(restricted_keys(args.restricted))
+            manual = set()
             for name in args.manual:
-                outside |= fingerprints(read_file(name,directory,{uid,0}))
+                manual |= fingerprints(read_file(name,directory,{uid,0}))
             platform = platform_keys(original)
+            if verify_endpoint and (restricted != [fp] or fp in manual or fp in platform):
+                return {'state':'failed'}
+            outside = set(restricted) | manual
             if op == 'inspect':
                 return {'state':'observed','platform':fp in platform,'external':fp in outside}
             if fp in platform:
@@ -211,26 +219,36 @@ def protocol(args, payload):
         return {'state':'possible' if changed else 'failed'}
 
 
-def main():
-    parser = argparse.ArgumentParser()
+def authorization_arguments(parser):
     parser.add_argument('--account',required=True)
     parser.add_argument('--platform',default='authorized_keys.wattline')
     parser.add_argument('--manual',action='append',required=True)
     parser.add_argument('--restricted',required=True)
-    args = parser.parse_args()
+
+
+def serve(args, *, inspect_only=False):
     names = [args.platform,*args.manual]
-    if (os.environ.get('SSH_ORIGINAL_COMMAND') != REMOTE_COMMAND
-            or any(not NAME.fullmatch(name) for name in names) or len(names)!=len(set(names))):
+    if any(not NAME.fullmatch(name) for name in names) or len(names)!=len(set(names)):
         return 1
     try:
         raw = sys.stdin.buffer.read(8193)
         if len(raw)>8192:
             return 1
-        response = protocol(args,json.loads(raw))
+        payload = json.loads(raw)
+        if inspect_only and payload.get('op') != 'inspect':
+            return 1
+        response = protocol(args,payload,verify_endpoint=inspect_only)
     except (TypeError, AttributeError, ValueError, OSError):
         response = {'state':'failed'}
     print(json.dumps(response,separators=(',',':')),flush=True)
     return 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    authorization_arguments(parser)
+    args = parser.parse_args()
+    return serve(args) if os.environ.get('SSH_ORIGINAL_COMMAND') == REMOTE_COMMAND else 1
 
 
 if __name__ == '__main__':

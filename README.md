@@ -54,6 +54,11 @@ removes its local configuration and data. To revoke key access, remove the
 corresponding public key from the target account yourself. The managed public
 key is `data_dir/ssh/id_ed25519.pub`.
 
+For verified Linux targets that also provision people’s SSH keys, collection
+and explicit provisioning use this same platform key. No feature flag is
+required. See [person SSH grants](docs/person-ssh-grants.md) for target trust,
+the one-line restricted authorization and migration from the old dual-key setup.
+
 The example configuration starts with an empty machine list. Machine settings and monitoring samples are stored under the configured data directory. Relative paths are resolved from the JSON configuration file.
 
 ### Direct HTTP access

@@ -81,7 +81,6 @@ class TargetInput(Input):
     port: int = Field(default=22, strict=True, ge=1, le=65535)
     account: str = Field(pattern=r'^[a-z_][a-z0-9_-]{0,31}$')
     host_key: str = Field(max_length=4096)
-    enabled: StrictBool
     verified: StrictBool = False
 
     def endpoint(self):
@@ -131,7 +130,7 @@ def audit(db, now, action, resource=None, fingerprint=None, request_id=None):
 
 
 def retire_source(db, source):
-    db.execute("""UPDATE ssh_grant_targets SET enabled=0,suspended=1,version=version+1
+    db.execute("""UPDATE ssh_grant_targets SET verified=0,suspended=1,version=version+1
                   WHERE generation IN (SELECT generation FROM ssh_grant_sources WHERE source=? AND retired=0)""",
                (source,))
     db.execute('UPDATE ssh_grant_sources SET retired=1,version=version+1 WHERE source=? AND retired=0', (source,))
@@ -200,45 +199,71 @@ class GrantStore:
     def target_for(db, generation):
         return one(db, 'SELECT * FROM ssh_grant_targets WHERE generation=?', (generation,))
 
-    def set_target(self, source, endpoint, enabled, verified=False):
+    def target_epoch(self, db, source, verified):
+        row = self.source(db, source)
+        if row is None:
+            raise GrantError('source_missing', 404)
+        if not row['eligible'] or not verified:
+            raise GrantError('target_ineligible' if not row['eligible'] else 'target_verification_required')
+        target = self.target_for(db, row['generation'])
+        return row['generation'], row['version'], target['version'] if target else None
+
+    def candidate_epoch(self, source, verified):
+        with self.transaction(read=True) as db:
+            return self.target_epoch(db, source, verified)
+
+    @staticmethod
+    def bump_sibling_sources(db, source, projection):
+        # A sibling binding appearing and disappearing is an ABA for the projection.
+        for member in json.loads(projection)[1]:
+            if member != source:
+                db.execute('UPDATE ssh_grant_sources SET version=version+1 WHERE source=? AND retired=0', (member,))
+
+    def set_target(self, source, endpoint, verified, expected_epoch=None):
+        with self.transaction() as db:
+            epoch = self.target_epoch(db, source, verified)
+            if expected_epoch is not None and epoch != expected_epoch:
+                raise GrantError('target_verification_required')
+            generation = epoch[0]
+            old = self.target_for(db, generation)
+            try:
+                db.execute("""INSERT INTO ssh_grant_targets(generation,host,port,account,host_key,host_fp,verified)
+                    VALUES (?,?,?,?,?,?,1) ON CONFLICT(generation) DO UPDATE SET host=excluded.host,port=excluded.port,
+                    account=excluded.account,host_key=excluded.host_key,host_fp=excluded.host_fp,
+                    verified=1,suspended=0,version=version+1""", (generation, *endpoint))
+            except sqlite3.IntegrityError:
+                raise GrantError('target_duplicate') from None
+            self.bump_sibling_sources(db, source, self.source(db, source)['projection'])
+            now = self.clock()
+            audit(db, now, 'target_verified', source, endpoint[-1])
+            if old and old['host_fp'] != endpoint[-1]:
+                audit(db, now, 'target_previous_pin', source, old['host_fp'])
+            return self.target_for(db, generation)
+
+    def forget_target(self, source):
         with self.transaction() as db:
             row = self.source(db, source)
             if row is None:
                 raise GrantError('source_missing', 404)
-            if enabled and (not row['eligible'] or not verified):
-                raise GrantError('target_ineligible' if not row['eligible'] else 'target_verification_required')
-            generation = row['generation']
-            old = self.target_for(db, generation)
-            try:
-                db.execute("""INSERT INTO ssh_grant_targets(generation,host,port,account,host_key,host_fp,enabled)
-                    VALUES (?,?,?,?,?,?,?) ON CONFLICT(generation) DO UPDATE SET host=excluded.host,port=excluded.port,
-                    account=excluded.account,host_key=excluded.host_key,host_fp=excluded.host_fp,
-                    enabled=excluded.enabled,suspended=0,version=version+1""", (generation, *endpoint, enabled))
-            except sqlite3.IntegrityError:
-                raise GrantError('target_duplicate') from None
-            if enabled or (old and old['enabled']):
-                # A sibling binding becoming active and inactive is an ABA for the whole projection.
-                members = json.loads(row['projection'])[1]
-                for member in members:
-                    if member != source:
-                        db.execute('UPDATE ssh_grant_sources SET version=version+1 WHERE source=? AND retired=0', (member,))
-            now = self.clock()
-            audit(db, now, 'target_enabled' if enabled else 'target_disabled', source, endpoint[-1])
-            if old and old['host_fp'] != endpoint[-1]:
-                audit(db, now, 'target_previous_pin', source, old['host_fp'])
-            return self.target_for(db, generation)
+            target = self.target_for(db, row['generation'])
+            if target is not None and target['verified']:
+                db.execute('UPDATE ssh_grant_targets SET verified=0,suspended=1,version=version+1 WHERE generation=?',
+                           (row['generation'],))
+                self.bump_sibling_sources(db, source, row['projection'])
+                audit(db, self.clock(), 'target_forgotten', source, target['host_fp'])
+            return {'forgotten': True}
 
     def binding(self, db, source):
         row = self.source(db, source)
         if not row or not row['eligible']:
             raise GrantError('target_ineligible')
         target = self.target_for(db, row['generation'])
-        if not target or not target['enabled'] or target['suspended']:
-            raise GrantError('target_disabled')
+        if not target or not target['verified'] or target['suspended']:
+            raise GrantError('target_verification_required')
         members = json.loads(row['projection'])[1]
         marks = ','.join('?' for _ in members)
         count = db.execute(f"""SELECT count(*) FROM ssh_grant_targets t JOIN ssh_grant_sources s USING(generation)
-                     WHERE t.enabled=1 AND s.retired=0 AND s.source IN ({marks})""", members).fetchone()[0]
+                     WHERE t.verified=1 AND s.retired=0 AND s.source IN ({marks})""", members).fetchone()[0]
         if count != 1:
             raise GrantError('target_ambiguous')
         return row, target
@@ -454,13 +479,13 @@ class GrantStore:
             slot = one(db, 'SELECT * FROM ssh_grant_slots WHERE id=?', (job['slot'],))
             return self.authorized_job(db,job,slot)
 
-    def begin(self, enabled):
+    def begin(self):
         with self.transaction() as db:
             job = one(db, "SELECT * FROM ssh_grant_jobs WHERE state='queued' ORDER BY id LIMIT 1")
             if not job:
                 return None
             slot = one(db, 'SELECT * FROM ssh_grant_slots WHERE id=?', (job['slot'],))
-            if not enabled or not self.authorized_job(db,job,slot):
+            if not self.authorized_job(db,job,slot):
                 self.finish_in(db,job,'cancelled')
                 return {}
             now = self.clock()
@@ -478,13 +503,13 @@ class GrantStore:
             if job:
                 self.finish_in(db,job,result,external)
 
-    def recover(self, enabled):
+    def recover(self):
         with self.transaction() as db:
             for job in local_rows(db, "SELECT * FROM ssh_grant_jobs WHERE state='sending'"):
                 self.finish_in(db,job,'possible')
-            if not enabled:
-                db.execute('DELETE FROM ssh_grant_previews')
-                for job in local_rows(db, "SELECT * FROM ssh_grant_jobs WHERE state='queued'"):
+            for job in local_rows(db, "SELECT * FROM ssh_grant_jobs WHERE state='queued'"):
+                slot = one(db, 'SELECT * FROM ssh_grant_slots WHERE id=?', (job['slot'],))
+                if not self.authorized_job(db, job, slot):
                     self.finish_in(db,job,'cancelled')
 
     def context(self, source):

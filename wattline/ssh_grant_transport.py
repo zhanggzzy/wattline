@@ -6,10 +6,11 @@ import re
 import stat
 from tempfile import TemporaryDirectory
 
-from .managed_ssh import pinned_options
+from .managed_ssh import EnrollmentError, pinned_options
 from .transport import PUBLICKEY_AUTH, TransportError, command, isolated_env
 
 REMOTE_COMMAND = 'wattline-key-grant-v1'
+VERIFY_COMMAND = 'wattline-key-endpoint-v1'
 BEFORE_AUTH = re.compile(
     rb'(?m)^(?:Host key verification failed\.|[A-Za-z0-9_.:@-]+: Permission denied \(publickey\)\.'
     rb'|ssh: connect to host [^\r\n]+ port [0-9]+: (?:Connection refused|Connection timed out|No route to host)'
@@ -32,30 +33,29 @@ def connection_info(source, target):
             'alias':alias,'known_hosts':known_hosts_line(target),'host_fingerprint':target['host_fp']}
 
 
-def copy_identity(path, managed, output):
-    if path is None or path.resolve().is_relative_to(managed.directory.resolve()):
-        raise OSError('missing dedicated provisioning identity')
+def copy_identity(path, output):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd,'rb') as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
                 or info.st_uid != os.geteuid() or info.st_nlink != 1):
-            raise OSError('unsafe provisioning identity')
+            raise OSError('unsafe platform identity')
         raw = stream.read(65537)
         if not raw or len(raw)>65536:
-            raise OSError('invalid provisioning identity')
+            raise OSError('invalid platform identity')
         with os.fdopen(os.open(output, os.O_WRONLY|os.O_EXCL|os.O_CREAT, 0o600), 'wb') as copied:
             copied.write(raw)
 
 
-async def grant_ssh(monitor, target, *, key=None, marker=None, fingerprint=None):
+async def grant_ssh(monitor, target, *, key=None, marker=None, fingerprint=None, verify_endpoint=False):
     payload = {'op':'grant','key':key,'marker':marker} if key is not None else {'op':'inspect','fingerprint':fingerprint}
     with TemporaryDirectory(prefix='wattline-grant-') as path:
         private, known, diagnostics = (Path(path)/name for name in ('identity','known_hosts','diagnostics'))
         try:
-            copy_identity(monitor.config.ssh_grants_identity_file, monitor.managed_ssh, private)
+            monitor.managed_ssh.require_ready()
+            copy_identity(monitor.managed_ssh.private, private)
             known.write_text(known_hosts_line(target)+'\n', encoding='ascii')
-        except (OSError, RuntimeError):
+        except (OSError, EnrollmentError):
             return {'state':'failed'}
         kind = target['host_key'].split()[0]
         algorithms = 'rsa-sha2-512,rsa-sha2-256' if kind == 'ssh-rsa' else kind
@@ -67,7 +67,8 @@ async def grant_ssh(monitor, target, *, key=None, marker=None, fingerprint=None)
         argv = ['ssh','-F','/dev/null','-T','-E',str(diagnostics),'-p',str(target['port']),'-i',str(private)]
         for option in options:
             argv.extend(('-o',option))
-        argv.extend(('-l',target['account'],'--',target['host'],REMOTE_COMMAND))
+        argv.extend(('-l',target['account'],'--',target['host'],
+                     VERIFY_COMMAND if verify_endpoint else REMOTE_COMMAND))
         try:
             code, stdout, _ = await command(argv,json.dumps(payload).encode()+b'\n',
                                            timeout=15,limit=8192,env=isolated_env())

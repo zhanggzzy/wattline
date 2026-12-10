@@ -2107,7 +2107,7 @@ registrationOptions.addEventListener('change',event => {
 function updateAssigneeCount() {
   assigneeOptions.hidden = assigneeSearch.disabled = assigneeClear.hidden = assigneeShared.checked;
   const chosen = (state.snapshot.machines ?? []).find(host => host.id === assigneeForm.dataset.machine);
-  byId('assignee-grant').hidden = !state.snapshot.ssh_grants?.enabled || assigneeShared.checked
+  byId('assignee-grant').hidden = !state.snapshot.ssh_grants?.can_manage || assigneeShared.checked
     || chosen?.mode !== 'ssh' || windowsHost(chosen) || !assigneeSelection.size;
   byId('assignee-grant').disabled = assigneeSave.disabled;
   assigneeCount.textContent = t('selected_people_count', {count:assigneeShared.checked ? 0 : assigneeSelection.size});

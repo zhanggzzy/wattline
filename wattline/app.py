@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .access import archive_client, authorize_direct, authorize_server
+from .access import archive_client, authorize_direct, authorize_server, trusted_ssh_management
 from .allocations import AllocationBatch, AllocationConflict, AllocationReference, TaskNote
 from .collector import CollectionError
 from .config import (
@@ -119,14 +119,17 @@ def create_app(config, *, monitor=None):
         )
         return response
 
-    install_grant_api(app,service,same_origin_json)
+    def grant_access(request):
+        return trusted_ssh_management(request,config)
+
+    install_grant_api(app,service,same_origin_json,grant_access)
 
     @app.get('/')
     async def index():
         return FileResponse(STATIC/'index.html')
 
     @app.get('/api/snapshot')
-    async def snapshot():
+    async def snapshot(request: Request):
         try:
             snapshot = await service.snapshot_with_revisions()
         except (OSError, sqlite3.Error):
@@ -135,8 +138,9 @@ def create_app(config, *, monitor=None):
         if service.registry_loaded:
             try:
                 grants = await offload(service.ssh_grants.store.summary)
-                if service.ssh_grants.enabled or grants[2]:
-                    grant_snapshot(snapshot,grants,service.ssh_grants.enabled)
+                trusted = grant_access(request)
+                if trusted or grants[2]:
+                    grant_snapshot(snapshot,grants,trusted)
             except (OSError, sqlite3.Error):
                 pass
         if config.ssh_login_feeds:

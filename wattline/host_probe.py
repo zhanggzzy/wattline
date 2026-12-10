@@ -509,7 +509,7 @@ def probe_response(collect, sequence=None):
         return encode(1, {'error':message})
 
 
-def monitor_session(probe_deadline):
+def monitor_session(probe_deadline, collect=monitor):
     # Unwind the worker even during a probe or blocked flush. Its normal
     # error handling must let the watchdog escape the current request.
     class SessionExpired(BaseException):
@@ -533,7 +533,7 @@ def monitor_session(probe_deadline):
             if (not isinstance(request, list) or len(request) != 2 or type(request[0]) is not int
                     or request[0] != sequence or not isinstance(request[1], dict)):
                 return 1
-            code, response = probe_response(lambda: monitor(request[1]), sequence)
+            code, response = probe_response(lambda: collect(request[1]), sequence)
             if len(response) + 1 > POLL_RESPONSE_LIMIT:
                 code = 1
                 response = json.dumps([sequence, code, {'error':'节点检查输出超过上限'}])

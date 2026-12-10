@@ -12,7 +12,7 @@ from .resources import RESOURCE_SCHEMA
 from .ssh_grant_schema import GRANT_INDEXES, GRANT_SCHEMA, GRANT_TABLES
 
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 GPU_DESCRIPTOR_FIELDS = ('index','name','bus_id','memory_total_mib')
 GPU_SAMPLE_FIELDS = ('utilization_percent','memory_used_mib','temperature_c','power_w',
                      'power_kind','power_limit_w','state','process_visibility')
@@ -110,6 +110,8 @@ def verify_schema_invariants(db, version):
              'resource_change_log':('id','resource','at','field','before_json','after_json','source_via','actor_login','batch_id')},
         16: {'work_tasks':('id','title','note','owner_person_id','created_at'),
              'resource_tasks':('resource_kind','resource_key','task_id')},
+        18: {'ssh_grant_targets':('generation','host','port','account','host_key','host_fp',
+                                  'verified','suspended','version')},
     }
     for milestone, columns in milestones.items():
         if version < milestone:
@@ -186,6 +188,12 @@ def prepare_schema(db, clock=now_ms):
     if version < 17:
         for statement in GRANT_SCHEMA:
             db.execute(statement)
+    if version < 18:
+        # The old flag only meant the endpoint was verified with a different
+        # SSH identity. Keep the pin for review, but require new verification.
+        db.execute('ALTER TABLE ssh_grant_targets RENAME COLUMN enabled TO verified')
+        db.execute('UPDATE ssh_grant_targets SET suspended=1,version=version+1')
+        db.execute('DELETE FROM ssh_grant_previews')
     verify_schema_invariants(db, SCHEMA_VERSION)
     db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 

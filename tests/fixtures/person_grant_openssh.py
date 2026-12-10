@@ -13,14 +13,19 @@ from types import SimpleNamespace
 import httpx
 
 from wattline.app import create_app
+from wattline.collector import Collector
 from wattline.config import Config, Machine
+from wattline.managed_ssh import HostKey, ManagedSSH
 from wattline.service import Monitor
 from wattline.ssh_grants import ed25519
 from wattline.ssh_grant_transport import connection_info, grant_ssh
+from wattline.transport import PollingSSH, open_poll_session
 from wattline.ssh_public_key import person_public_key
 
 ACCOUNT = 'grantfixture'
-PORT = 22281
+PORT = 22
+EXTRA_PORT = 22281
+HOST_ID = 'a'*32
 
 
 def run(*args, **kwargs):
@@ -44,11 +49,8 @@ def seed_account():
     return user,directory
 
 
-async def register_and_send(root, identity, target, public_keys):
-    node = Machine(id='fixture',name='Synthetic Linux',mode='ssh',ssh_alias='fixture.invalid',
-                   expected_host_id='a'*32)
-    cfg = Config(data_dir=root/'data',machines=(node,),ssh_grants_enabled=True,
-                 ssh_grants_identity_file=identity)
+async def register_and_send(root, node, target, public_keys, platform):
+    cfg = Config(data_dir=root/'data',machines=(node,))
     monitor = Monitor(cfg)
     monitor.start_sampler = lambda _node: None
     monitor.history.prepare()
@@ -73,10 +75,15 @@ async def register_and_send(root, identity, target, public_keys):
             expected.add(row['fingerprint'])
         await request('PUT','/api/ssh-grants/targets/fixture',{
             **{name:target[name] for name in ('host','port','account','host_key')},
-            'enabled':True,'verified':True,
+            'verified':True,
         })
-        preview = await request('POST','/api/ssh-grants/previews/fixture',{'action':'assign','person_ids':[person]})
+        original = platform.read_bytes()
+        await request('PUT','/api/machines/fixture/assignees',{'person_ids':[person]})
+        assert (await request('GET','/api/ssh-grants/history'))['slots'] == []
+        assert platform.read_bytes() == original
+        preview = await request('POST','/api/ssh-grants/previews/fixture',{'action':'resend','person_ids':[person]})
         assert {key['fingerprint'] for key in preview['keys']} == expected
+        assert platform.read_bytes() == original
         await request('POST','/api/ssh-grants/confirm',{'preview_id':preview['preview_id']})
         async with asyncio.timeout(10):
             while True:
@@ -94,35 +101,48 @@ async def register_and_send(root, identity, target, public_keys):
 
 async def exercise(root, restricted, directory, account, port):
     host,key = pair(root,'host')
-    identity,provision = pair(root,'provision')
-    collection,collect_key = pair(root,'collection')
+    managed = ManagedSSH(root/'data')
+    await managed.initialize()
+    identity = managed.private
+    provision = person_public_key(managed.public.read_text().strip())[0]
+    managed.remember(HostKey.parse('127.0.0.1',*key.split()))
+    legacy, legacy_public = pair(root,'legacy-provision')
+    host_proc = restricted.parent/'proc'
+    host_proc.symlink_to('/proc',target_is_directory=True)
+    machine_id = restricted.parent/'machine-id'
+    machine_id.write_text(HOST_ID+'\n')
+    node = Machine(id='fixture',name='Synthetic Linux',mode='ssh',ssh_alias='127.0.0.1',
+                   ssh_user=ACCOUNT,ssh_auth_mode='managed',expected_host_id=HOST_ID,
+                   host_proc=host_proc,host_machine_id=machine_id,checks=('memory',),require_gpu=False)
+    collector = Collector(Config(data_dir=root/'data'), managed_ssh=managed)
     manual_key,manual_public = pair(root,'manual','rsa','-b','2048')
     receiver,receive_public = pair(root,'received')
     second,second_public = pair(root,'another')
     rsa,rsa_public = pair(root,'rsa-reader','rsa','-b','2048')
     ecdsa,ec_public = pair(root,'ecdsa-reader','ecdsa','-b','256')
-    monitor = SimpleNamespace(config=SimpleNamespace(ssh_grants_identity_file=identity),
-                              managed_ssh=SimpleNamespace(directory=root/'managed'))
+    monitor = SimpleNamespace(managed_ssh=managed)
     target = dict(host='127.0.0.1',port=port,account=ACCOUNT,host_key=key,host_fp=ed25519(key)[1])
     mark = 'wattline:'+'a'*32+':1:'
     manual = directory/'authorized_keys'
-    manual.write_text('command="/bin/echo manual marker",from="127.0.0.1",restrict '+manual_public+'\n'+
-                      'restrict '+collect_key+'\n')
+    manual_entry = 'command="/bin/echo manual marker",from="127.0.0.1",restrict '+manual_public+'\n'
+    manual.write_text(manual_entry + 'restrict '+provision+'\n')
     os.chown(manual,account.pw_uid,account.pw_gid)
     manual.chmod(0o600)
-    original = manual.read_bytes()
-    prefix = f'/usr/bin/env PYTHONPATH=/candidate {sys.executable} -m wattline.ssh_grant_helper --account {ACCOUNT}'
-    helper = prefix + f' --manual authorized_keys --restricted {restricted}'
-    def fixed_command(command):
-        restricted.write_text(f'restrict,command="{command}" {provision}\n')
-    fixed_command(helper)
+    fixture_env = f'/usr/bin/env PYTHONPATH=/candidate {sys.executable}'
+    options = f'--account {ACCOUNT} --manual authorized_keys --restricted {restricted}'
+    helper = f'{fixture_env} -m wattline.ssh_grant_helper {options}'
+    shared_entry = f'{fixture_env} -m wattline.ssh_platform {options} --host-proc {host_proc} --host-machine-id {machine_id}'
+    def fixed_command(command, public=provision):
+        restricted.write_text(f'restrict,command="{command}" {public}\n')
+    restricted.write_text('# No grant endpoint in the legacy collection-only layout\n')
     restricted.chmod(0o644)
     path = root/'sshd.conf'
     path.write_text(f'''Port {port}
+Port {EXTRA_PORT}
 ListenAddress 127.0.0.1
 HostKey {host}
 PidFile {root/'sshd.pid'}
-AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys.wattline {restricted}
+AuthorizedKeysFile {restricted} .ssh/authorized_keys .ssh/authorized_keys.wattline
 StrictModes yes
 UsePAM no
 PasswordAuthentication no
@@ -151,6 +171,47 @@ AllowUsers {ACCOUNT}
                                        '-oUserKnownHostsFile='+str(known),*options,f'{ACCOUNT}@127.0.0.1',cmd],
                                       capture_output=True,timeout=8)
             platform = directory/'authorized_keys.wattline'
+            assert (await collector(node))['host_id'] == HOST_ID
+            precheck = dict(fingerprint=ed25519(provision)[1],verify_endpoint=True)
+            assert (await grant_ssh(monitor,target,**precheck))['state'] != 'observed'
+            assert not platform.exists()
+            # AN-380 layout has one collection line and one legacy grant line.
+            # Validation only reads. Moving to one authorization is an explicit
+            # operator action, not performed by the upgraded application.
+            fixed_command(helper,legacy_public)
+            legacy_layout = (manual.read_bytes(),restricted.read_bytes())
+            assert (await collector(node))['host_id'] == HOST_ID
+            assert (await grant_ssh(monitor,target,**precheck))['state'] != 'observed'
+            assert (manual.read_bytes(),restricted.read_bytes()) == legacy_layout
+            assert not platform.exists()
+            # Simulate the operator removing the old collection line and
+            # replacing the dedicated old grant key with the shared entry.
+            manual.write_text(manual_entry)
+            original = manual.read_bytes()
+            fixed_command(shared_entry)
+            single_entry = restricted.read_bytes()
+            verified = {'state':'observed','platform':False,'external':True}
+            assert await grant_ssh(monitor,target,**precheck) == verified
+            manual.write_bytes(original + ('restrict '+provision+'\n').encode())
+            duplicate_layout = manual.read_bytes()
+            assert (await grant_ssh(monitor,target,**precheck))['state'] == 'possible'
+            assert manual.read_bytes() == duplicate_layout and not platform.exists()
+            manual.write_bytes(original)
+            assert await grant_ssh(monitor,target,**precheck) == verified
+            assert await grant_ssh(monitor,dict(target,port=EXTRA_PORT),**precheck) == verified
+            assert login(legacy,'id -un').returncode != 0
+            assert (await collector.identify('127.0.0.1',ACCOUNT,4,managed=True)).machine_id == HOST_ID
+            sample = await collector(node)
+            assert sample['scope'] == 'host' and sample['memory']['total_bytes'] > 0
+            polling = PollingSSH(open_poll_session)
+            try:
+                for _ in range(2):
+                    assert (await collector(node,polling_ssh=polling))['host_id'] == HOST_ID
+                assert polling.sequence == 2
+            finally:
+                await polling.retire()
+            forwarded = login(identity,'id -un','-oExitOnForwardFailure=yes','-R','0:127.0.0.1:22')
+            assert forwarded.returncode != 0 and b'remote port forwarding failed' in forwarded.stderr
             assert login(receiver,'id -un').returncode != 0
             assert login(identity,'id -un').returncode != 0
             assert login(manual_key,'id -un').stdout == b'manual marker\n'
@@ -163,9 +224,9 @@ AllowUsers {ACCOUNT}
             assert not platform.exists()
             link = root/'bad-identity'
             link.symlink_to(identity)
-            monitor.config.ssh_grants_identity_file = link
+            managed.private = link
             assert (await grant_ssh(monitor,target,key=receive_public,marker=mark+'2'))['state'] == 'failed'
-            monitor.config.ssh_grants_identity_file = identity
+            managed.private = identity
             result = await grant_ssh(monitor,target,key=receive_public,marker=mark+'2')
             assert result == {'state':'written','platform':True,'external':False}, result
             assert platform.read_text() == receive_public+' '+mark+'2\n'
@@ -192,10 +253,10 @@ AllowUsers {ACCOUNT}
             assert manual.read_bytes() == original
             # A default SSH configuration and agent cannot substitute a different key.
             os.environ['SSH_AUTH_SOCK'] = '/fixture-nonexistent-agent'
-            monitor.config.ssh_grants_identity_file = second
+            managed.private = second
             assert (await grant_ssh(monitor,target,key=second_public,marker=mark+'3'))['state'] == 'failed'
             assert not platform.exists()
-            monitor.config.ssh_grants_identity_file = identity
+            managed.private = identity
             # Suppress the success receipt only after the real restricted helper ran.
             # A later fresh read confirms the earlier authorized_keys replacement happened.
             drop = restricted.parent/'drop-receipt'
@@ -204,13 +265,13 @@ AllowUsers {ACCOUNT}
             fixed_command(str(drop))
             lost = await grant_ssh(monitor,target,key=second_public,marker=mark+'3')
             assert lost['state'] == 'possible' and second_public in platform.read_text(), lost
-            fixed_command(helper)
+            fixed_command(shared_entry)
             assert (await grant_ssh(monitor,target,fingerprint=ed25519(second_public)[1]))['platform']
             assert login(second,'id -un').stdout.decode().strip() == ACCOUNT
             assert login(rsa,'id -un').returncode != 0
             assert login(ecdsa,'id -un').returncode != 0
             old_platform = platform.read_bytes()
-            await register_and_send(root,identity,target,(rsa_public,ec_public,receive_public))
+            await register_and_send(root,node,target,(rsa_public,ec_public,receive_public),platform)
             assert platform.read_bytes().startswith(old_platform)
             assert manual.read_bytes() == original
             policy = run('/usr/sbin/sshd','-T','-f',str(path),capture_output=True,text=True).stdout
@@ -223,7 +284,12 @@ AllowUsers {ACCOUNT}
                              if f'signing using {alg} '.encode() in result.stderr)
             assert login(ecdsa,'id -un').stdout.decode().strip() == ACCOUNT
             assert login(receiver,'id -un').stdout.decode().strip() == ACCOUNT
-            print('PASS: nondefault port, verified host and separate identity, restricted command, real grant login,'
+            assert restricted.read_bytes() == single_entry and len(single_entry.splitlines()) == 1
+            assert provision.encode() in single_entry
+            assert all(provision.encode() not in f.read_bytes() for f in (manual,platform))
+            print('PASS: legacy monitoring-only and dual-key layouts preserve collection and reject the shared-route check')
+            print('PASS: one platform key entry, duplicate refused, pinned identity/one-shot/reused collection, no shell or remote forwarding')
+            print('PASS: nondefault port, verified host and shared identity, restricted command, real grant login,'
                   ' external options and coexistence, malformed source, read-only absence, path checks, and lost receipt after real write')
             print(f'PASS: API registration, exact preview, real worker and bilateral ledger, mixed-key read-back,'
                   f' signed login ({signature}, ECDSA, Ed25519), and unchanged sshd policy (no ssh-rsa)')

@@ -18,56 +18,38 @@ not enable RSA/SHA-1 or adjust server policy.
 
 ## Instance setup
 
-Leave provisioning off unless **all** reachable Wattline writers are trusted to
-grant SSH access. Use the existing firewall or Tailnet ACL. Host and same-origin
-checks do not implement individual roles. Before enabling, check the access
-boundary from both allowed and disallowed networks. Keep deployment and
-configuration changes separate from candidate verification.
+The workflow is available without a feature flag. Manage SSH access from the
+local loopback workbench, the existing authenticated Basic entry, or private
+Tailnet HTTPS. Do not expose a management entry to networks or users that
+should not be able to grant access. An unauthenticated network client may use
+the ordinary dashboard but cannot mutate SSH access state or send keys.
+The existing Host, Origin and JSON checks still apply. Basic authentication
+should only be used over a protected connection.
 
-Set the following in the checked instance's startup configuration and restart
-through the instance's normal operations procedure. Paths relative to the JSON
-file are supported.
-
-```json
-{
-  "ssh_grants_enabled": true,
-  "ssh_grants_identity_file": "/path/to/dedicated-provisioning-identity"
-}
-```
-
-Create a dedicated SSH identity specifically for this function. Do not use a
-personal or collection key, password, or agent. The unencrypted identity file
-must be a regular mode-0600 file owned by the Wattline service UID, not a
-symbolic link or a hard link. Keep it in an operator-controlled directory or
-credential mount. Wattline stages the identity in a private temporary directory,
-ignores SSH config and agent, and uses the operator-pinned server host key.
-Users' private keys stay on their own workstations.
-
-Set the instance flag back to false and restart to disable. Pending tasks are
-cancelled before dispatch on disabled startup. Sending attempts can be
-uncertain, even if the client was shut down. History and manual reconciliation
-remain available, while remote inspection is disabled. Do not rely on a stop or
-a rollback to remove keys.
+Wattline uses its persistent managed platform identity at
+`data_dir/ssh/id_ed25519` for both functions. Copy only
+`data_dir/ssh/id_ed25519.pub` to the target. Keep the private regular mode-0600
+file local to the service UID. The downlink ignores SSH config, agents and
+passwords, and pins the independently verified target host key. People keep
+their own private keys on their workstations.
 
 ## Target setup
 
-The first release supports direct Linux OpenSSH targets with a positively
+Provisioning supports direct Linux OpenSSH targets with a positively
 observed host scope that is also the current primary source in Wattline.
 Use a pre-existing unprivileged, non-root, non-sudo account. A shared Unix
 account does not provide per-person OS identity.
 
-Install the matching Wattline package in a **root-owned and non-user-writable**
-location on the target. The controller and target both use the installed OpenSSH
-ssh-keygen at /usr/bin/ssh-keygen. Upgrade the helper with the controller before
-provisioning newly supported formats. Existing Ed25519 keys and grant history
-need no migration. An older helper cannot read a Wattline authorization file
-containing a newly supported type, and a rollback does not undo installed grants.
-Use an absolute Python path and ensure the user cannot
-modify the helper, its environment, its package, or its configuration. The
-controller identity opens only the fixed provisioning command, never a general
-login. Review the account shell and startup environment. The login account
-owns its `.ssh` directory (0700), and the platform file is mode 0600 and
-owned by that same account. Keep `StrictModes yes`.
+Existing collection-only machines and Windows SSH collection need no target
+changes. To support both Linux functions, install the matching Wattline
+package in a root-owned, non-user-writable location. Use an absolute Python
+path with isolated mode, and keep the executable, login shell and startup
+environment trusted. Do not allow client-provided environment to choose the
+executable or override SSH session metadata. The login account owns its
+`.ssh` directory (0700) and the platform's **person-key output file** (0600).
+Keep `StrictModes yes`. Use the same probe version on upgraded targets and
+controller. The AN-380 controller probe is recognized during this migration,
+but arbitrary scripts and unmatched versions are rejected.
 
 For a target account named `compute-user`, configure that account's effective
 `AuthorizedKeysFile` to cover the following three sources:
@@ -76,13 +58,27 @@ For a target account named `compute-user`, configure that account's effective
 .ssh/authorized_keys .ssh/authorized_keys.wattline /etc/ssh/wattline/compute-user
 ```
 
-In the last file (root-owned and readable by the target account), install just
-the dedicated provisioning public key with the following option prefix. Use
-the actual absolute Python executable from the root-managed installation.
+In the last file (root-owned and readable by the target account), install
+exactly **one** line for the managed platform public key. Use the real absolute
+Python path. Append the actual public key after the options on the same line.
 
 ```text
-restrict,command="/opt/wattline/venv/bin/python -I -m wattline.ssh_grant_helper --account compute-user --manual authorized_keys --restricted /etc/ssh/wattline/compute-user"
+restrict,command="/opt/wattline/venv/bin/python -I -m wattline.ssh_platform --account compute-user --manual authorized_keys --restricted /etc/ssh/wattline/compute-user" ssh-ed25519 <managed-public-key-material>
 ```
+
+The entry runs the installed Linux probe and the fixed grant/inspection
+protocol only. It does not run client-supplied Python or arbitrary commands.
+By default it reads /proc and /etc/machine-id. A root-controlled setup using
+custom host mounts can pin absolute paths with `--host-proc` and
+`--host-machine-id`; the collector must use matching settings.
+
+For an existing externally configured Linux source that needs both functions,
+keep its source registration and configure the service's scoped SSH alias
+to use this same managed private key, the same account, port and verified
+host trust. Use only that `IdentityFile` with `IdentitiesOnly yes`,
+`IdentityAgent none`, and `StrictHostKeyChecking yes`. Do not keep a second
+Wattline identity authorized on that target. For managed enrollment, use the
+existing account and retain the managed key and host pin.
 
 Each additional static manual authorization file under `.ssh` must be listed
 with its own `--manual` basename. Keep root-managed restricted paths and
@@ -101,7 +97,52 @@ only the platform file atomically, and rereads it before reporting success.
 The interface is not a constraint on anyone who already has shell access as
 the target account. Verify and pin the host public key through an independent
 trusted channel before enabling the machine binding. Do not use a discovery
-handshake alone as proof of identity.
+handshake alone as proof of identity. In the machine's SSH access panel,
+save the verified host pin and account. Wattline will perform a pinned
+read-only check with the platform key. It refuses to bind an unsupported
+endpoint or a duplicate of the platform authorization in a checked file.
+Verifying or forgetting an endpoint, ordinary saves, and upgrading
+do not send personnel public keys.
+
+The shared key is not a separation boundary. Anyone holding it can use both
+protocols on a target with the combined entry without the Wattline UI. If
+that capability is no longer wanted, an operator must change the entry on
+the target. Local verification removal only stops future Wattline dispatch;
+it does not remove remote authorization, cancel an already sent operation, or
+revoke installed personnel keys.
+
+## Migrate an AN-380 dual-key setup
+
+1. Stop new confirmations and settle or record pending/uncertain deliveries.
+   Take the normal stopped-service backup (database, configuration and managed
+   key and host trust). Record both legacy platform fingerprints and inspect
+   all effective OpenSSH authorization sources for the actual account and
+   client IP. Keep a separate administrative session open.
+2. After installing the matching target helper, replace the old layouts with
+   the one restricted managed-platform line above. Manually identify and
+   remove only its former collection line and the separate old provisioning
+   line, based on verified fingerprints. Use an atomic, permissions-preserving
+   change for each affected file. Do not keep an unrestricted duplicate of
+   the shared key. Leave all personnel and unrelated manual lines untouched.
+   Recheck effective sshd settings and ensure the shared fingerprint occurs
+   exactly once and the obsolete provisioning fingerprint is absent. Check
+   collection, and verify that existing people still log in independently.
+3. Remove `ssh_grants_enabled` and `ssh_grants_identity_file` from the startup
+   JSON; both are ignored on upgrade and the old private key is not opened.
+   Remove the former per-target `enabled` field from API requests. The SQLite
+   upgrade preserves the ledger, invalidates old previews and makes old
+   bindings require re-verification. Queued legacy writes are cancelled without
+   sending. In-flight ones remain possibly written and must be reconciled.
+4. Reverify the same target in Wattline. Test an explicit preview,
+   confirmation and read-back. Check that there is still only one platform
+   authorization. Clean up the obsolete controller key by your normal
+   credential handling procedure after all affected endpoints are reconciled.
+
+Rolling back requires the corresponding controller and target packages and
+the pre-upgrade database/configuration backup. If restoring the old SSH layout,
+manually verify and restore the old platform entries only. Do not overwrite
+person authorization files or treat rollback as revocation. Reconcile any
+post-backup or uncertain delivery separately.
 
 ## Connection and verification
 

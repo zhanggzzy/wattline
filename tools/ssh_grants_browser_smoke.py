@@ -28,8 +28,7 @@ def exercise(browser):
         rsa_public = rsa.with_suffix('.pub').read_text().rstrip('\n')
         node = Machine(id='fixture',name='Synthetic Linux',mode='ssh',ssh_alias='fixture.invalid',
                        expected_host_id='a'*32)
-        config = Config(data_dir=root,machines=(node,),ssh_grants_enabled=True,
-                        ssh_grants_identity_file=root/'synthetic-unused')
+        config = Config(data_dir=root,machines=(node,))
         monitor = Monitor(config)
         monitor.start_sampler = lambda _node: None
         monitor.history.prepare()
@@ -38,12 +37,14 @@ def exercise(browser):
                        (node.history_key,'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa','host',None,monitor.clock()))
         monitor.history.close()
 
-        async def mock_ssh(_monitor, _target, *, key=None, **_kwargs):
+        async def mock_ssh(_monitor, _target, *, key=None, verify_endpoint=False, **_kwargs):
+            if verify_endpoint:
+                return {'state':'observed','platform':False,'external':True}
             return {'state':'written','platform':True,'external':False} if key else {
                 'state':'observed','platform':False,'external':False}
 
         monitor.ssh_grants.ssh = mock_ssh
-        with TestClient(create_app(config,monitor=monitor),base_url=ORIGIN) as api:
+        with TestClient(create_app(config,monitor=monitor),base_url=ORIGIN,client=('127.0.0.1',50000)) as api:
             alice,bob = [api.post('/api/people',json={'name':name}).json()['id'] for name in ('Alice','Bob')]
             api.post('/api/ssh-grants/keys/'+str(alice),json={'public_key':key(1)}).raise_for_status()
             api.put('/api/machines/fixture/assignees',json={'person_ids':[alice]}).raise_for_status()
@@ -90,7 +91,7 @@ def exercise(browser):
                 page.locator('#assignee-options input[aria-label=Bob]').check()
                 # Unbound target does not prevent ordinary assignment and does not create a job.
                 page.locator('#assignee-grant').click()
-                expect(page.locator('#assignee-error')).to_contain_text('未启用')
+                expect(page.locator('#assignee-error')).to_contain_text('请先核验')
                 page.locator('#assignee-cancel').click()
                 page.locator('#machine-cancel').click()
                 page.locator('[data-grant-machine="fixture"]').click()
@@ -99,7 +100,7 @@ def exercise(browser):
                 field.locator('[name=port]').fill('2222')
                 field.locator('[name=account]').fill('fixture')
                 field.locator('[name=host_key]').fill(key(3))
-                field.locator('[name=enabled]').check()
+                assert field.locator('[name=enabled]').count() == 0
                 field.locator('[name=verified]').check()
                 field.locator('button[type=submit]').click()
                 expect(dialog.locator('[data-grant-copy=config]')).to_have_count(1)

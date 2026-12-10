@@ -6,4 +6,4 @@
 ## 2. Verification and handoff
 
 - [x] 2.1 Run focused and full tests, real isolated OpenSSH, strict validation and diff checks. Record commands and limitations and prepare the local Git bundle handoff. See [verification.md](verification.md).
-- [ ] 2.2 Obtain independent AN-407 approval before integration or archive.
+- [x] 2.2 Obtain independent AN-407 approval before integration or archive. See [review and closeout](review-closeout.md).

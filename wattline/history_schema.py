@@ -9,7 +9,10 @@ from .groups import GROUP_SCHEMA
 from .resources import RESOURCE_SCHEMA
 
 
-SCHEMA_VERSION = 16
+from .ssh_grant_schema import GRANT_INDEXES, GRANT_SCHEMA, GRANT_TABLES
+
+
+SCHEMA_VERSION = 17
 GPU_DESCRIPTOR_FIELDS = ('index','name','bus_id','memory_total_mib')
 GPU_SAMPLE_FIELDS = ('utilization_percent','memory_used_mib','temperature_c','power_w',
                      'power_kind','power_limit_w','state','process_visibility')
@@ -89,6 +92,9 @@ def verify_schema_invariants(db, version):
     if version >= 16:
         tables.update(('work_tasks','resource_tasks'))
         indexes.add('resource_tasks_task')
+    if version >= 17:
+        tables.update(GRANT_TABLES)
+        indexes.update(GRANT_INDEXES)
     required = {('table', name) for name in tables} | {('index', name) for name in indexes}
     missing = required - objects
     if missing:
@@ -176,6 +182,9 @@ def prepare_schema(db, clock=now_ms):
         migrate_history(db, clock())
     if version < 16:
         for statement in TASK_SCHEMA:
+            db.execute(statement)
+    if version < 17:
+        for statement in GRANT_SCHEMA:
             db.execute(statement)
     verify_schema_invariants(db, SCHEMA_VERSION)
     db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')

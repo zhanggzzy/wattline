@@ -30,6 +30,7 @@ from .managed_ssh import EnrollmentError
 from .service import Monitor, offload
 from .schedule import MAX_EPOCH
 from .ssh_evidence import read_events
+from .ssh_grant_api import grant_snapshot, install_grant_api
 
 
 STATIC = Path(__file__).with_name('static')
@@ -76,6 +77,8 @@ def create_app(config, *, monitor=None):
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):
+        if request.url.path.startswith('/api/ssh-grants/'):
+            return JSONResponse({'detail':{'code':'invalid_grant_request'}},status_code=422)
         if request.url.path in ('/api/machines/managed-ssh', '/api/machines/managed-ssh/host-key'):
             # Do not return submitted data, context or untrusted field names.
             return JSONResponse({'detail':{'code':'managed_ssh_invalid'}}, status_code=422)
@@ -116,6 +119,8 @@ def create_app(config, *, monitor=None):
         )
         return response
 
+    install_grant_api(app,service,same_origin_json)
+
     @app.get('/')
     async def index():
         return FileResponse(STATIC/'index.html')
@@ -127,6 +132,13 @@ def create_app(config, *, monitor=None):
         except (OSError, sqlite3.Error):
             # Metrics can remain available when allocation state is unreadable.
             snapshot = service.snapshot()
+        if service.registry_loaded:
+            try:
+                grants = await offload(service.ssh_grants.store.summary)
+                if service.ssh_grants.enabled or grants[2]:
+                    grant_snapshot(snapshot,grants,service.ssh_grants.enabled)
+            except (OSError, sqlite3.Error):
+                pass
         if config.ssh_login_feeds:
             for machine in snapshot['machines']:
                 machine['ssh_evidence'] = await ssh_evidence(machine)

@@ -16,6 +16,7 @@ from .groups import GROUP_BUCKET_MS, compute_key, storage_key, unlink_resource
 from .history_cold import export_cold, prune_cold, sync_directory
 from .history_schema import pack_batch, prepare_schema
 from .machine_views import SCOPED_METRICS, SourceObservation, known, memory_reading
+from .ssh_grants import delete_keys, retire_source
 from .resources import (
     ACTIVE, RETENTION_MS, StorageSettings, alert_view, close_alerts, storage_tick,
     update_alerts,
@@ -114,6 +115,7 @@ class History:
     def delete_person(self, person):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            delete_keys(db, person)
             refresh_person_history(db, person, self.clock())
             db.execute('DELETE FROM people WHERE id=?', (person,))
 
@@ -368,6 +370,7 @@ class History:
             record_change(db,key,at,'lifecycle','registered',None)
             unlink_resource(db,key)
             if resource is not None:
+                retire_source(db, resource)
                 close_alerts(db, resource, at, 'removed')
             db.execute('INSERT INTO pending_machine_removals VALUES (?)', (identity,))
             if from_config:
@@ -438,7 +441,7 @@ class History:
                             WHERE m.identity=? AND h.status IN ('normal','warning') AND h.at BETWEEN ? AND ?
                         ) WHERE boot IS NOT NULL ORDER BY at DESC LIMIT 1
                         """, (key,now-WARM_MS,now,key,now-WARM_MS,now)).fetchone()
-                if row is not None and row[3] <= now:
+                if row is not None and row[1] in ('host','container') and row[3] <= now:
                     observation = observations[key] = SourceObservation.from_sample(*row)
                     if key not in persisted:
                         seeded.append((key,observation.boot,observation.scope,observation.container_id,observation.at))

@@ -160,6 +160,7 @@
     <p id="assignee-error" class="form-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button id="assignee-cancel" type="button" class="control" data-i18n="cancel">取消</button>
+      <button id="assignee-grant" type="button" class="control" data-i18n="grant_save" hidden>保存并下发公钥</button>
       <button id="assignee-save" type="submit" class="control primary-control" data-i18n="save">保存</button>
     </div>
   </form>
@@ -180,6 +181,24 @@
     <p id="people-error" class="form-error" role="alert" hidden></p>
     <div class="dialog-actions"><button id="people-close" type="button" class="control" data-i18n="close_people">关闭名单</button></div>
   </form>
+</dialog>
+<dialog class="machine-dialog" id="grant-dialog" aria-labelledby="grant-title">
+  <h2 id="grant-title" tabindex="-1"></h2>
+  <div id="grant-body"></div>
+  <p id="grant-status" role="status"></p>
+  <p id="grant-error" class="form-error" role="alert" hidden></p>
+  <div class="dialog-actions">
+    <button id="grant-close" type="button" class="control" data-i18n="close_people">关闭</button>
+  </div>
+</dialog>
+<dialog class="machine-dialog" id="grant-confirm-dialog" aria-labelledby="grant-confirm-title">
+  <h2 id="grant-confirm-title" tabindex="-1"></h2>
+  <div id="grant-confirm-body"></div>
+  <p id="grant-confirm-error" class="form-error" role="alert" hidden></p>
+  <div class="dialog-actions">
+    <button id="grant-confirm-cancel" type="button" class="control" data-i18n="cancel">取消</button>
+    <button id="grant-confirm-submit" type="button" class="control primary-control"></button>
+  </div>
 </dialog>
 <dialog class="machine-dialog" id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-description">
   <form id="remove-form">
@@ -261,5 +280,6 @@
 <script src="/static/schedule.js" defer></script>
 <script src="/static/allocation.js" defer></script>
 <script src="/static/monitor.js" defer></script>
+<script src="/static/ssh-grants.js" defer></script>
 </body>
 </html>

@@ -304,6 +304,8 @@ class Config(BaseModel):
     stale_seconds: float = Field(default=30, ge=2, le=900)
     timeout_seconds: float = Field(default=12, gt=0, le=120)
     gpu_timeout_seconds: float = Field(default=6, gt=0, le=60)
+    ssh_grants_enabled: StrictBool = False
+    ssh_grants_identity_file: Path | None = None
     ssh_poll_reuse: StrictBool = True
     concurrency: int = Field(default=4, ge=1, le=32)
     viewer_username: str = Field(default='monitor', pattern=r'^[a-zA-Z0-9_.-]{1,80}$')
@@ -347,6 +349,8 @@ class Config(BaseModel):
 
     @model_validator(mode='after')
     def validate_monitor(self):
+        if self.ssh_grants_enabled and self.ssh_grants_identity_file is None:
+            raise ValueError('ssh_grants_enabled needs a dedicated ssh_grants_identity_file')
         if self.server is not None and self.bind_host not in (None, '127.0.0.1'):
             raise ValueError('Private Tailnet server mode requires IPv4 loopback (127.0.0.1)')
         if self.server is not None and self.viewer_password_file is not None:
@@ -377,6 +381,8 @@ class Config(BaseModel):
         paths = {'data_dir':path.parent/value.data_dir}
         if value.viewer_password_file:
             paths['viewer_password_file'] = path.parent/value.viewer_password_file
+        if value.ssh_grants_identity_file is not None:
+            paths['ssh_grants_identity_file'] = path.parent/value.ssh_grants_identity_file
         paths['ssh_login_feeds'] = {machine: path.parent/feed for machine,feed in value.ssh_login_feeds.items()}
         paths['feishu'] = value.feishu.resolve(path.parent)
         return value.model_copy(update=paths)

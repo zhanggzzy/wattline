@@ -259,6 +259,7 @@ function workspaceOverview() {
   const disabled = configUnavailable() ? 'disabled' : '';
   return `<section class="page-title"><div><p class="eyebrow">WATTLINE / ${t('overview')}</p>${heading(t('resource_overview'))}</div><div class="title-actions">
     ${globalConfigurationButton()}
+    ${state.snapshot.ssh_grants ? `<button type="button" class="control" data-grant-history>${t('grant_history')}</button>` : ''}
     <button type="button" class="control" data-workspace-manage ${disabled}>${t('group_management')}</button>
     <button type="button" class="control primary-control" data-add-machine ${disabled}>${t('add_resource')}</button></div></section>
     ${overviewCards()}<div class="overview-stack">${overviewAlerts(state.snapshot.alerts)}${groupOverviewPanel()}</div>`;
@@ -313,7 +314,9 @@ function peoplePage() {
     ${heading(t('people_directory'))}</div></section>
     <section id="people-page" class="panel resource-panel"><div class="panel-head"><h2>${t('person_name')}</h2>
       <button id="configure-people" type="button" class="control" data-people-directory ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button>
-    </div>${people.length ? basicTable([t('person_name')],people.map(person => [chipName(person.name)]))
+    </div>${people.length ? basicTable(state.snapshot.ssh_grants ? [t('person_name'),t('grant_history')] : [t('person_name')],
+      people.map(person => [chipName(person.name),...(state.snapshot.ssh_grants
+        ? [`<button type="button" class="control" data-grant-person="${person.id}">${t('grant_machine_count',{count:person.ssh_grant_machine_count ?? 0})}</button>`] : [])]))
       : `<p class="empty">${t('no_people')}</p>`}</section>`;
 }
 

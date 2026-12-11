@@ -66,11 +66,11 @@ def local(tmp_path):
     history.close()
 
 
-def save(store, people, source='machine', *, name='Fixture', trusted=True):
+def save(store, people, source='machine', *, name='Fixture'):
     with store.transaction(read=True) as db:
         identity = store.source(db,source)['identity']
     return store.history.save_assignees(identity,people,provision=lambda db, key, old, new:
-                                        store.assignment_saved(db,source,key,old,new,name,trusted))
+                                        store.assignment_saved(db,source,key,old,new,name))
 
 
 def readd(store, people, source='machine'):
@@ -507,7 +507,7 @@ def test_merge_multiple_bindings_are_disabled_and_never_inherited(local):
     assert store.begin() == {}
 
 
-def test_api_assignment_and_canvas_share_trust_queue_and_usage(tmp_path):
+def test_direct_http_assignment_and_canvas_share_queue_and_usage(tmp_path):
     node = Machine(id='fixture',mode='ssh',ssh_alias='fixture.invalid',expected_host_id='a'*32)
     cfg = Config(data_dir=tmp_path,machines=(node,))
     monitor = Monitor(cfg)
@@ -522,15 +522,16 @@ def test_api_assignment_and_canvas_share_trust_queue_and_usage(tmp_path):
         return {'state':'written','external':False,'platform':True}
     monitor.ssh_grants.ssh = fixture_ssh
     auth = {'host':'fixture.invalid','port':2222,'account':'worker','host_key':key(9)}
-    address = 'http://127.0.0.1'
+    address = 'http://192.0.2.2:8090'
+    same_origin = {'origin':address,'sec-fetch-site':'same-origin'}
     app = create_app(cfg,monitor=monitor)
-    with TestClient(app,base_url=address,client=('127.0.0.1',50000)) as api:
+    with TestClient(app,base_url=address,client=('192.0.2.3',50000),headers=same_origin) as api:
         def canvas(client, ids, headers=None, expected=None):
             current, = client.get('/api/snapshot').json()['machines']
             return client.post('/api/allocations/batch',headers=headers,json={'edits':[
                 {'id':'fixture','expected_resource_revision':expected or current['resource_revision'],'person_ids':ids},
             ]})
-        assert api.get('/api/snapshot').json()['ssh_grants']['can_manage']
+        assert api.get('/api/snapshot').json()['ssh_grants'] == {'has_history':False}
         a,b = [api.post('/api/people',json={'name':x}).json()['id'] for x in ('A','B')]
         path = '/api/machines/fixture/assignees'
         for person, n in ((a,1),(b,2)):
@@ -548,20 +549,23 @@ def test_api_assignment_and_canvas_share_trust_queue_and_usage(tmp_path):
         api.put(target_path,json=auth).raise_for_status()
         assert len(calls) == 2 and all(call.get('verify_endpoint') and 'key' not in call for call in calls)
         assert 'ssh_provisioning' not in api.put(path,json={'person_ids':[a]}).json()
-        remote = TestClient(app,base_url=address,client=('192.0.2.8',50001))
-        fake = {'x-forwarded-for':'127.0.0.1'}
-        assert remote.post(f'/api/ssh-grants/keys/{a}',json={'public_key':key(3)},headers=fake).status_code == 403
-        remote_result = canvas(remote,[a,b],fake).raise_for_status().json()['resources'][0]
-        assert remote_result['ssh_provisioning']['problems'] == ['untrusted_management']
-        assert remote_result['person_ids'] == [a,b]
+        api.put(path,json={'person_ids':[]}).raise_for_status()
+        key_path = f'/api/ssh-grants/keys/{a}'
+        denied = (
+            ({'origin':'http://other.invalid'},403),
+            ({'sec-fetch-site':'cross-site'},403),
+            ({'host':'unapproved.invalid'},400),
+            ({'content-type':'text/plain'},415),
+        )
+        for headers, status in denied:
+            assert api.post(key_path,json={'public_key':key(3)},headers=headers).status_code == status
+            assert api.put(target_path,json=auth,headers=headers).status_code == status
+            assert api.put(path,json={'person_ids':[b]},headers=headers).status_code == status
+            assert canvas(api,[b],headers).status_code == status
+        assert len(api.get(key_path).json()['keys']) == 1
+        assert not api.get('/api/snapshot').json()['machines'][0]['assigned_users']
         assert not api.get('/api/ssh-grants/history').json()['slots']
-        api.put(path,json={'person_ids':[]}).raise_for_status()
-        remote_result = remote.put(path,json={'person_ids':[b]},headers=fake).raise_for_status().json()
-        assert remote_result['ssh_provisioning']['problems'] == ['untrusted_management']
         assert len(calls) == 2
-        api.put(path,json={'person_ids':[]}).raise_for_status()
-        assert api.put(path,json={'person_ids':[b]},headers={'origin':'http://evil.test'}).status_code == 403
-        assert canvas(api,[b],{'origin':'http://evil.test'}).status_code == 403
         assert api.post('/api/ssh-grants/previews/fixture',json={}).status_code == 404
         assert api.post('/api/ssh-grants/confirm',json={}).status_code == 404
         saved = api.put(path,json={'person_ids':[a]}).raise_for_status().json()['ssh_provisioning']
@@ -617,7 +621,7 @@ def test_canvas_batch_rolls_back_every_edit_if_grant_cannot_enqueue(tmp_path):
 
 
 @pytest.mark.parametrize('entry',['basic','private_https'])
-def test_existing_authenticated_management_entries_need_no_feature_option(tmp_path,entry):
+def test_existing_site_admission_applies_to_ssh_writes(tmp_path,entry):
     if entry == 'basic':
         password = tmp_path/'test-http-password'
         password.write_text('ephemeral-fixture\n')
@@ -633,10 +637,19 @@ def test_existing_authenticated_management_entries_need_no_feature_option(tmp_pa
         denied = 403
     with TestClient(create_app(config),base_url=base,client=peer) as api:
         assert api.get('/api/snapshot').status_code == denied
-        assert api.get('/api/snapshot',headers=accepted).json()['ssh_grants']['can_manage']
+        assert api.get('/api/snapshot',headers=accepted).json()['ssh_grants'] == {'has_history':False}
         person = api.post('/api/people',json={'name':'Fixture'},headers=accepted).json()['id']
-        assert api.post(f'/api/ssh-grants/keys/{person}',json={'public_key':key(1)},
-                        headers=accepted).status_code == 201
+        key_path = f'/api/ssh-grants/keys/{person}'
+        payload = {'public_key':key(1)}
+        forged = {'x-forwarded-for':'127.0.0.1','x-forwarded-proto':'https'}
+        assert api.post(key_path,json=payload,headers=forged).status_code == denied
+        if entry == 'private_https':
+            assert api.post(key_path,json=payload,headers=accepted | {'tailscale-funnel-request':'1'}).status_code == 403
+            assert api.post(key_path,json=payload,headers=accepted | {'host':'unapproved.invalid'}).status_code == 400
+            remote = TestClient(api.app,base_url=base,client=('192.0.2.3',50100))
+            assert remote.post(key_path,json=payload,headers=accepted | forged).status_code == 403
+        assert api.get(key_path,headers=accepted).json() == {'keys':[]}
+        assert api.post(key_path,json=payload,headers=accepted).status_code == 201
 
 
 @pytest.mark.parametrize('trust', ['valid','missing','wrong','changed','unavailable'])
@@ -677,7 +690,7 @@ def test_first_assignment_verifies_managed_endpoint_without_client_setup(tmp_pat
         assert api.put(path,json=people).json()['ssh_provisioning']['problems'] == ['target_ineligible']
         monitor.source_observations['fixture'] = SourceObservation(BOOT,'host',None,monitor.clock())
         context = api.get(targets).raise_for_status().json()
-        assert context['can_manage'] and context['eligible'] and context['target'] is None
+        assert context['eligible'] and context['target'] is None
         assert context['can_verify_on_assignment'] == (trust not in ('missing','wrong'))
         assert not calls
         api.put(path,json={'person_ids':[]}).raise_for_status()

@@ -984,8 +984,9 @@ def test_assignees_migrate_legacy_names_once_and_retry_atomically(tmp_path):
 
     with TestClient(create_app(config), base_url='http://127.0.0.1') as client:
         snapshot = client.get('/api/snapshot').json()
-        person, = snapshot['people']
-        assert person['name'] == '张三'
+        person_row, = snapshot['people']
+        person = {'id':person_row['id'],'name':'张三'}
+        assert person_row == dict(person, ssh_grant_machine_count=0)
         assert [item['assigned_users'] for item in snapshot['machines']] == [[person], [person], [], [], []]
         assert all(item['name'] == '旧别名' for item in snapshot['machines'])
         assert client.put('/api/machines/lab-0/assignees', json={'person_ids': []}).status_code == 200
@@ -996,10 +997,10 @@ def test_assignees_migrate_legacy_names_once_and_retry_atomically(tmp_path):
     )})
     with TestClient(create_app(renamed_config), base_url='http://127.0.0.1') as client:
         snapshot = client.get('/api/snapshot').json()
-        assert snapshot['people'] == [dict(person, name='张工')]
+        assert snapshot['people'] == [dict(person, name='张工', ssh_grant_machine_count=0)]
         hosts_by_id = {item['id']: item for item in snapshot['machines']}
         assert hosts_by_id['lab-0']['assigned_users'] == []
-        assert hosts_by_id['new-public-id']['assigned_users'] == snapshot['people']
+        assert hosts_by_id['new-public-id']['assigned_users'] == [dict(person, name='张工')]
     with history.connect(read=True) as db:
         assert db.execute('PRAGMA user_version').fetchone() == (SCHEMA_VERSION,)
         assert [json.loads(row[0]) for row in db.execute('SELECT settings FROM machine_settings')] == [old]*5
@@ -1057,7 +1058,7 @@ def test_people_directory_and_machine_assignees_persist_and_preserve_settings(tm
         assert client.request('DELETE', '/api/machines/lab-02', json={'confirm': True}).status_code == 200
         snapshot = client.get('/api/snapshot').json()
         assert [node['assigned_users'] for node in snapshot['machines']] == [[ada, bob]]
-        assert snapshot['people'] == [ada, bob, another]
+        assert snapshot['people'] == [dict(p, ssh_grant_machine_count=0) for p in (ada, bob, another)]
         updated = assigned(client, assign_first, bob['id']).json()
         assert updated['assigned_users'] == [bob]
         assert (updated['name'], updated['interval_seconds'], updated['enabled']) == ('保留设置', 60, False)
@@ -1083,7 +1084,7 @@ def test_assignee_and_person_save_failure_roll_back_without_changing_snapshot(tm
         assert client.put(url, json={'person_ids': [second['id']]}).status_code == 503
         assert client.put(f"/api/people/{first['id']}", json={'name': 'Changed'}).status_code == 503
         snapshot = client.get('/api/snapshot').json()
-        assert snapshot['people'] == [first, second]
+        assert snapshot['people'] == [dict(p, ssh_grant_machine_count=0) for p in (first, second)]
         assert snapshot['machines'][0]['assigned_users'] == [first]
         assert history.people_and_assignees() == (
             {first['id']: 'First', second['id']: 'Second'}, {ID: (first['id'],)},
@@ -1164,7 +1165,7 @@ def test_register_and_reconfigure_with_pinned_host_and_persistent_settings(tmp_p
         assert reenrolled.status_code == 201
         assert reenrolled.json()['machine_description'] is None
         assert reenrolled.json()['assigned_users'] == []
-        assert client.get('/api/snapshot').json()['people'] == [person]
+        assert client.get('/api/snapshot').json()['people'] == [dict(person, ssh_grant_machine_count=0)]
 
 
 def test_duplicate_machine_id_with_verified_distinct_keys_keeps_histories_separate(tmp_path):

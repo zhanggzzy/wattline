@@ -1,5 +1,5 @@
 """HTTP endpoints for key management and bilateral history."""
-from fastapi import Depends, Path, Query, Request
+from fastapi import Depends, Path, Query
 from fastapi.responses import JSONResponse
 import sqlite3
 from starlette.concurrency import run_in_threadpool
@@ -11,14 +11,10 @@ from .ssh_grant_transport import connection_info
 from .ssh_public_key import KeyParserUnavailable, clean, person_public_key
 
 
-def install_grant_api(app, service, same_origin_json, grant_access):
+def install_grant_api(app, service, same_origin_json):
     grants, store = service.ssh_grants, service.ssh_grants.store
 
-    def trusted(request: Request):
-        if not grant_access(request):
-            raise GrantError('untrusted_management',403)
-
-    write = [Depends(same_origin_json), Depends(trusted)]
+    write = [Depends(same_origin_json)]
 
     @app.exception_handler(GrantError)
     async def grant_error(_request, error):
@@ -33,8 +29,8 @@ def install_grant_api(app, service, same_origin_json, grant_access):
             raise GrantError('provisioning_unavailable',503) from None
 
     @app.get('/api/ssh-grants/keys/{person}')
-    async def keys(request: Request, person: int):
-        return {'can_manage':grant_access(request), 'keys':await call(service.write,store.keys,person)}
+    async def keys(person: int):
+        return {'keys':await call(service.write,store.keys,person)}
 
     @app.post('/api/ssh-grants/keys/{person}',status_code=201,dependencies=write)
     async def add_key(person: int, body: KeyInput):
@@ -53,9 +49,8 @@ def install_grant_api(app, service, same_origin_json, grant_access):
         return await call(grants.mutate,store.switch_key,person,key,body.enabled)
 
     @app.get('/api/ssh-grants/targets/{source}')
-    async def target(request: Request, source: str):
+    async def target(source: str):
         result = await call(grants.context,source)
-        result['can_manage'] = grant_access(request)
         pin = result['target']
         if pin:
             result['connection'] = connection_info(source,pin)
@@ -124,7 +119,7 @@ def install_grant_api(app, service, same_origin_json, grant_access):
         return await call(grants.verify,slot,body.version)
 
 
-def grant_snapshot(snapshot, summary, can_manage, projection):
+def grant_snapshot(snapshot, summary, projection):
     rows, has_history = summary
     pairs = usage_pairs(rows, projection, {item['id']:item['name'] for item in snapshot['people']})
     by_person, by_machine = {}, {}
@@ -133,7 +128,7 @@ def grant_snapshot(snapshot, summary, can_manage, projection):
         by_person[person] = by_person.get(person,0) + 1
         if machine is not None:
             by_machine[machine] = by_machine.get(machine,0) + 1
-    snapshot['ssh_grants'] = {'can_manage':can_manage,'has_history':has_history}
+    snapshot['ssh_grants'] = {'has_history':has_history}
     for person in snapshot['people']:
         person['ssh_grant_machine_count'] = by_person.get(person['id'],0)
     for machine in snapshot['machines']:

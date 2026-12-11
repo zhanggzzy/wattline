@@ -14,8 +14,8 @@ not enable RSA/SHA-1 or adjust server policy.
 ## Assign and check delivery
 
 Save new assignees in machine detail, or submit the actual assignment change
-on the allocation canvas. From a trusted management entry, both actions queue
-only the newly added people's enabled keys. There is no separate delivery
+on the allocation canvas. Both actions queue only the newly added people's
+enabled keys for eligible targets. There is no separate delivery
 button, preview or confirmation. Drafts, ordinary reads, unchanged saves,
 existing assignments, key edits, and machine enrollment do not send keys.
 
@@ -34,13 +34,13 @@ in progress can still complete.
 
 ## Instance setup
 
-The workflow is available without a feature flag. Manage SSH access from the
-local loopback workbench, the existing authenticated Basic entry, or private
-Tailnet HTTPS. Do not expose a management entry to networks or users that
-should not be able to grant access. An unauthenticated network client may use
-the ordinary dashboard but cannot mutate SSH access state or send keys.
-The existing Host, Origin and JSON checks still apply. Basic authentication
-should only be used over a protected connection.
+The workflow uses the same access rules as the rest of Wattline. Anyone who
+can enter the site can edit person keys, manage targets, and trigger delivery
+by saving an assignment. Ordinary same-origin HTTP works without a separate
+entry or feature flag. Existing Host, Origin and JSON checks, any configured
+site-wide Basic authentication, and private HTTPS checks still apply. The
+deployment's listen address, routing and firewall determine who can reach
+the service. Plain HTTP does not encrypt traffic.
 
 Wattline uses its persistent managed platform identity at
 `data_dir/ssh/id_ed25519` for both functions. Copy only

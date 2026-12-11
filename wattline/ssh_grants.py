@@ -339,8 +339,7 @@ class GrantStore:
             resource_kind='compute' AND resource_key=? AND person_id=? AND ended_at IS NULL""",
             (identity, person)).fetchone()
 
-    def assignment_saved(self, db, source, identity, old_people, people, machine_name,
-                         trusted, managed_endpoint=None):
+    def assignment_saved(self, db, source, identity, old_people, people, machine_name, managed_endpoint=None):
         """Called inside the transaction that saved the assignment."""
         selected = set(people) - set(old_people)
         if not selected:
@@ -354,9 +353,6 @@ class GrantStore:
             if code not in result['problems']:
                 result['problems'].append(code)
 
-        if not trusted:
-            problem('untrusted_management')
-            return result
         now = self.clock()
         request = audit(db, now, 'assignment_grants', source)
         result['request_id'] = request

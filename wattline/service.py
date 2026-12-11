@@ -481,7 +481,7 @@ class Monitor:
         else:
             self.shared_users.discard(key)
 
-    async def configure_assignees(self, id, people, shared=False, *, storage=False, trusted=False):
+    async def configure_assignees(self, id, people, shared=False, *, storage=False):
         async with self.settings_lock:
             if not self.registry_loaded:
                 raise OSError('机器配置暂不可读')
@@ -491,9 +491,8 @@ class Monitor:
 
             provision = None
             if not storage:
-                if trusted:
-                    await self.ssh_grants.sync()
-                callback = self.ssh_grants.assignment_callback((id,), trusted)
+                await self.ssh_grants.sync()
+                callback = self.ssh_grants.assignment_callback((id,))
                 def provision(db, identity, previous, proposed):
                     return callback(db, id, identity, previous, proposed)
 
@@ -1596,7 +1595,7 @@ class Monitor:
             raise OSError('registry_unavailable')
         return await offload(read_tasks,self.history)
 
-    async def allocate(self, batch, *, trusted=False):
+    async def allocate(self, batch):
         async with self.settings_lock:
             if not self.registry_loaded:
                 raise OSError('registry_unavailable')
@@ -1604,9 +1603,9 @@ class Monitor:
             compute = [edit.id for edit in batch.edits
                        if targets.get(edit.id, ('',))[0].startswith('compute:')
                        and edit.model_fields_set & {'person_ids','shared'}]
-            if compute and trusted:
+            if compute:
                 await self.ssh_grants.sync()
-            provision = self.ssh_grants.assignment_callback(compute, trusted) if compute else None
+            provision = self.ssh_grants.assignment_callback(compute) if compute else None
 
             async def save():
                 changed = await self.write(save_batch,self.history,targets,batch.edits,self.clock(),provision)

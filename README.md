@@ -57,8 +57,8 @@ key is `data_dir/ssh/id_ed25519.pub`.
 For verified Linux targets that also provision people’s SSH keys, collection
 and provisioning use this same platform key. Register one or more public keys
 in the people list or person detail. Saving new assignees from machine detail
-or submitting them on the allocation canvas queues their enabled keys from a
-trusted management entry. Removing an assignee does not revoke SSH access.
+or submitting them on the allocation canvas queues their enabled keys for
+eligible, verified targets. Removing an assignee does not revoke SSH access.
 The bilateral usage lists show verified Wattline writes, not current access. See
 [person SSH grants](docs/person-ssh-grants.md) for setup and target trust.
 
@@ -69,10 +69,11 @@ The example configuration starts with an empty machine list. Machine settings an
 Ordinary mode listens on `0.0.0.0:8090` by default. Open
 `http://<host-ip>:8090/` using the machine's IP address from any network that
 can reach that port. There is no need for nginx, Tailscale Serve, a certificate,
-or a Wattline account. All clients that can reach the port can read and edit
-unless Basic authentication is configured. Use the host's routing, firewall
-and any network access rules to decide who can reach it. This includes any
-routable public interfaces, not just your LAN or Tailnet.
+or a Wattline account. Clients admitted to the site can read and edit,
+including managing personnel SSH keys and triggering delivery by assigning a
+person. If Basic authentication is configured, it still applies site-wide.
+Use the host's routing, firewall and any network access rules to decide who can
+reach it. This includes routable public interfaces, not just your LAN or Tailnet.
 
 Set `"bind_host": "127.0.0.1"` before restarting an upgrade if the existing
 installation must stay local-only. You can also bind a specific local IP
@@ -336,6 +337,11 @@ python tools/ssh_grants_browser_smoke.py
 
 Screenshots are written to the ignored `artifacts/` directory. An existing
 Chromium binary can be supplied with `--browser /path/to/chromium`.
+To run the grant UI against actual plain HTTP, pass `--http-address` with a
+local non-loopback private IPv4 address. This opt-in test binds an ephemeral
+port, accepts only the local peer address, and still uses synthetic SQLite
+and a mocked SSH transport.
+
 See [frontend design system](docs/frontend-design-system.md) for standing UI
 tokens, CSS layer rules, component anatomy, accessibility invariants, and the
 new-component checklist, and [design and verification notes](docs/frontend-redesign.md)

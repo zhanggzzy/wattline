@@ -318,7 +318,7 @@ function peoplePage() {
       people.map(person => state.snapshot.ssh_grants ? [
         `<button type="button" class="control" data-grant-person="${person.id}">${chipName(person.name)}</button>`,
         `<button type="button" class="control" data-grant-person="${person.id}">${t('grant_machine_count',{count:person.ssh_grant_machine_count ?? 0})}</button>`,
-        `<button type="button" class="control" data-grant-keys="${person.id}">${t(state.snapshot.ssh_grants.can_manage ? 'grant_edit_keys' : 'grant_keys')}</button>`
+        `<button type="button" class="control" data-grant-keys="${person.id}">${t('grant_edit_keys')}</button>`
       ] : [chipName(person.name)]))
       : `<p class="empty">${t('no_people')}</p>`}</section>`;
 }

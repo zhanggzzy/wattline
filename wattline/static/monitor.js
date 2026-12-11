@@ -2191,8 +2191,8 @@ function renderPeopleList() {
   byId('people-empty').hidden = people.length > 0;
   byId('people-empty').textContent = t(query ? 'no_matching_people' : 'no_people');
   peopleList.innerHTML = people.map(person =>
-    `<li><span>${escape(person.name)}${state.snapshot.ssh_grants ? `<br><small>${t('grant_machine_count',{count:person.ssh_grant_machine_count ?? 0})}</small>` : ''}</span><div class="people-actions">
-      ${state.snapshot.ssh_grants ? `<button type="button" class="control" data-grant-keys="${person.id}">${t(state.snapshot.ssh_grants.can_manage ? 'grant_edit_keys' : 'grant_keys')}</button>` : ''}
+    `<li><span><span>${escape(person.name)}</span>${state.snapshot.ssh_grants ? `<br><small>${t('grant_machine_count',{count:person.ssh_grant_machine_count ?? 0})}</small>` : ''}</span><div class="people-actions">
+      ${state.snapshot.ssh_grants ? `<button type="button" class="control" data-grant-keys="${person.id}">${t('grant_edit_keys')}</button>` : ''}
       <button type="button" class="control" data-rename-person="${person.id}" aria-label="${escape(t('rename_person_named',{name:person.name}))}">${t('rename_person')}</button>
       <button type="button" class="control danger-control" data-remove-person="${person.id}" aria-label="${escape(t('remove_person_named',{name:person.name}))}">${t('remove_person')}</button>
     </div></li>`).join('');

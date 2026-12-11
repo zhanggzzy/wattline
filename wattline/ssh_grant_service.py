@@ -185,17 +185,17 @@ class SSHGrants:
                                   nodes[0].history_key)
                 for primary,nodes in monitor.machine_roster().items() for node in nodes}
 
-    def assignment_callback(self, sources, trusted):
+    def assignment_callback(self, sources):
         monitor = self.monitor
         inputs = {}
         for source in sources:
             node = monitor.machines[source]
             name = monitor.aliases.get(node.history_key) or monitor.default_name(node)
-            inputs[source] = (name, self.managed_endpoint(source) if trusted else None)
+            inputs[source] = (name, self.managed_endpoint(source))
 
         def queue(db, source, identity, previous, proposed):
             name, endpoint = inputs[source]
-            return self.store.assignment_saved(db,source,identity,previous,proposed,name,trusted,endpoint)
+            return self.store.assignment_saved(db,source,identity,previous,proposed,name,endpoint)
         return queue
 
     async def context(self, source):

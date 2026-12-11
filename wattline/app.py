@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .access import archive_client, authorize_direct, authorize_server, trusted_ssh_management
+from .access import archive_client, authorize_direct, authorize_server
 from .allocations import AllocationBatch, AllocationConflict, AllocationReference, TaskNote
 from .collector import CollectionError
 from .config import (
@@ -119,17 +119,14 @@ def create_app(config, *, monitor=None):
         )
         return response
 
-    def grant_access(request):
-        return trusted_ssh_management(request,config)
-
-    install_grant_api(app,service,same_origin_json,grant_access)
+    install_grant_api(app,service,same_origin_json)
 
     @app.get('/')
     async def index():
         return FileResponse(STATIC/'index.html')
 
     @app.get('/api/snapshot')
-    async def snapshot(request: Request):
+    async def snapshot():
         try:
             snapshot = await service.snapshot_with_revisions()
         except (OSError, sqlite3.Error):
@@ -138,9 +135,7 @@ def create_app(config, *, monitor=None):
         if service.registry_loaded:
             try:
                 grants = await offload(service.ssh_grants.store.summary)
-                trusted = grant_access(request)
-                if trusted or grants[1]:
-                    grant_snapshot(snapshot,grants,trusted,service.ssh_grants.usage_projection())
+                grant_snapshot(snapshot,grants,service.ssh_grants.usage_projection())
             except (OSError, sqlite3.Error):
                 pass
         if config.ssh_login_feeds:
@@ -202,9 +197,9 @@ def create_app(config, *, monitor=None):
             raise HTTPException(503, 'people_save_failed') from error
 
     @app.put('/api/machines/{machine}/assignees', dependencies=[Depends(same_origin_json)])
-    async def configure_assignees(request: Request, machine: str, body: MachineAssignees):
+    async def configure_assignees(machine: str, body: MachineAssignees):
         try:
-            return await service.configure_assignees(machine, body.person_ids, body.mode == 'shared', trusted=grant_access(request))
+            return await service.configure_assignees(machine, body.person_ids, body.mode == 'shared')
         except KeyError as error:
             raise HTTPException(404, 'assignee_machine_missing') from error
         except CollectionError as error:
@@ -403,9 +398,9 @@ def create_app(config, *, monitor=None):
             raise HTTPException(503, 'historical_metrics_unavailable') from error
 
     @app.post('/api/allocations/batch', dependencies=[Depends(same_origin_json)])
-    async def allocate(request: Request, batch: AllocationBatch):
+    async def allocate(batch: AllocationBatch):
         try:
-            return await service.allocate(batch, trusted=grant_access(request))
+            return await service.allocate(batch)
         except AllocationConflict as error:
             raise HTTPException(409,{'code':'allocation_conflict','items':error.items}) from error
         except AllocationReference as error:

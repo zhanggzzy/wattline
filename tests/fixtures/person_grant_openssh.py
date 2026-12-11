@@ -49,14 +49,16 @@ def seed_account():
     return user,directory
 
 
-async def register_and_send(root, node, target, public_keys, platform, failed_key):
+async def register_and_send(root, node, target, public_keys, platform, canvas_key, failed_key):
     cfg = Config(data_dir=root/'data',machines=(node,))
     monitor = Monitor(cfg)
     monitor.start_sampler = lambda _node: None
     app = create_app(cfg,monitor=monitor)
 
+    origin = 'http://192.0.2.4:8090'
     async with app.router.lifespan_context(app), httpx.AsyncClient(
-            transport=httpx.ASGITransport(app),base_url='http://127.0.0.1') as api:
+            transport=httpx.ASGITransport(app,client=('192.0.2.9',50100)),base_url=origin,
+            headers={'origin':origin,'sec-fetch-site':'same-origin'}) as api:
         async def request(method, path, payload=None):
             response = await api.request(method,path,json=payload)
             response.raise_for_status()
@@ -73,7 +75,6 @@ async def register_and_send(root, node, target, public_keys, platform, failed_ke
         assignment = {'person_ids':[person]}
         unassigned = {'person_ids':[]}
         pin = {name:target[name] for name in ('host','port','account','host_key')}
-        assert (await request('GET',target_path))['can_manage']
         denied = await api.put(target_path,json=pin)
         assert denied.status_code == 409 and denied.json()['detail']['code'] == 'target_ineligible'
         result = await request('PUT',path,assignment)
@@ -83,16 +84,12 @@ async def register_and_send(root, node, target, public_keys, platform, failed_ke
         assert (await monitor.observe(monitor.machines[node.id]))['source_observation'].scope == 'host'
         denied = await api.put(target_path,json=dict(pin,host_key=public_keys[0]))
         assert denied.status_code == 409 and denied.json()['detail']['code'] == 'target_endpoint_unavailable'
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app,client=('192.0.2.9',50100)),
-                                     base_url='http://127.0.0.1') as untrusted:
-            denied = await untrusted.put(target_path,json=pin)
-            assert denied.status_code == 403 and denied.json()['detail']['code'] == 'untrusted_management'
-            saved = (await untrusted.put(path,json=assignment)).raise_for_status().json()
-            assert saved['ssh_provisioning']['problems'] == ['untrusted_management']
-            assert saved['assigned_users'][0]['id'] == person
+        other_origin = {'origin':'http://other.invalid'}
+        assert (await api.put(target_path,json=pin,headers=other_origin)).status_code == 403
+        assert (await api.put(path,json=assignment,headers=other_origin)).status_code == 403
         assert (await request('GET','/api/ssh-grants/history'))['slots'] == []
-        assert not platform.exists()
-        await request('PUT',path,unassigned)
+        machine, = (await request('GET','/api/snapshot'))['machines']
+        assert not machine['assigned_users'] and not platform.exists()
         context = await request('GET',target_path)
         assert context['can_verify_on_assignment'] and context['target'] is None
         assert (await api.post('/api/ssh-grants/confirm',json={})).status_code == 404
@@ -122,6 +119,27 @@ async def register_and_send(root, node, target, public_keys, platform, failed_ke
             observed = await request('POST',f"/api/ssh-grants/history/{row['id']}/inspect",{'version':row['version']})
             assert json.loads(observed['evidence']) == {'state':'observed','platform':True,'external':False}
 
+        canvas_person = (await request('POST','/api/people',{'name':'Canvas fixture'}))['id']
+        canvas_fp = (await request('POST',f'/api/ssh-grants/keys/{canvas_person}',{'public_key':canvas_key}))['fingerprint']
+        machine, = (await request('GET','/api/snapshot'))['machines']
+        canvas = await request('POST','/api/allocations/batch',{'edits':[
+            {'id':'fixture','expected_resource_revision':machine['resource_revision'],'person_ids':[person,canvas_person]},
+        ]})
+        request_id = canvas['resources'][0]['ssh_provisioning']['request_id']
+        async with asyncio.timeout(10):
+            while (await request('GET','/api/ssh-grants/requests/'+request_id))['states'] != {'written':1}:
+                await asyncio.sleep(.05)
+        canvas_slot, = (await request('GET',f'/api/ssh-grants/history?person={canvas_person}'))['slots']
+        assert canvas_slot['fingerprint'] == canvas_fp and canvas_slot['status'] == 'written'
+        check = await request('POST',f"/api/ssh-grants/history/{canvas_slot['id']}/inspect",
+                              {'version':canvas_slot['version']})
+        assert json.loads(check['evidence']) == {'state':'observed','platform':True,'external':False}
+        current = platform.read_bytes()
+        assert current.startswith(original) and len(current.splitlines()) == len(expected)+1
+        assert current.count(canvas_key.encode()) == 1
+        assert 'ssh_provisioning' not in await request('PUT',path,assignment)
+        assert platform.read_bytes() == current
+
         failure = (await request('POST','/api/people',{'name':'Failed fixture'}))['id']
         await request('POST',f'/api/ssh-grants/keys/{failure}',{'public_key':failed_key})
         manual = platform.parent/'authorized_keys'
@@ -141,7 +159,7 @@ async def register_and_send(root, node, target, public_keys, platform, failed_ke
                     if state == {'failed':1}:
                         break
                     await asyncio.sleep(.05)
-            assert platform.read_bytes() == original
+            assert platform.read_bytes() == current
             assert (await request('GET',f'/api/ssh-grants/usage?person={failure}'))['pairs'] == []
         finally:
             manual.write_bytes(before_manual)
@@ -165,6 +183,7 @@ async def exercise(root, restricted, directory, account, port):
     manual_key,manual_public = pair(root,'manual','rsa','-b','2048')
     receiver,receive_public = pair(root,'received')
     second,second_public = pair(root,'another')
+    canvas_identity,canvas_public = pair(root,'canvas-person')
     rsa,rsa_public = pair(root,'rsa-reader','rsa','-b','2048')
     ecdsa,ec_public = pair(root,'ecdsa-reader','ecdsa','-b','256')
     monitor = SimpleNamespace(managed_ssh=managed)
@@ -296,7 +315,8 @@ AllowUsers {ACCOUNT}
             managed.private = identity
             assert login(rsa,'id -un').returncode != 0
             assert login(ecdsa,'id -un').returncode != 0
-            await register_and_send(root,node,target,(rsa_public,ec_public,receive_public),platform,second_public)
+            await register_and_send(root,node,target,(rsa_public,ec_public,receive_public),platform,canvas_public,second_public)
+            assert login(canvas_identity,'id -un').stdout.decode().strip() == ACCOUNT
             old_platform = platform.read_bytes()
             # Suppress the success receipt only after the real restricted helper ran.
             # A later fresh read confirms the earlier authorized_keys replacement happened.
@@ -328,9 +348,9 @@ AllowUsers {ACCOUNT}
             print('PASS: one platform key entry, duplicate refused, pinned identity/one-shot/reused collection, no shell or remote forwarding')
             print('PASS: nondefault port, verified host and shared identity, restricted command, real grant login,'
                   ' external options and coexistence, malformed source, read-only absence, path checks, and lost receipt after real write')
-            print('PASS: on first trusted assignment, managed endpoint checked and queued without target PUT or preview;'
-                  ' ineligible source, wrong host pin and untrusted entry did not write')
-            print('PASS: repeated save/re-add did not queue or rewrite, removal kept file, canvas failure kept assignment and added no usage')
+            print('PASS: non-loopback HTTP assignment checked and queued the managed endpoint without target PUT or preview;'
+                  ' ineligible source, wrong host pin and cross-origin writes did not write')
+            print('PASS: repeated save/re-add did not queue or rewrite, removal kept file, canvas confirmed real write/read-back/login and failure added no usage')
             print(f'PASS: API registration, automatic dispatch, real worker and bilateral usage, mixed-key read-back,'
                   f' signed login ({signature}, ECDSA, Ed25519), and unchanged sshd policy (no ssh-rsa)')
         finally:

@@ -14,11 +14,10 @@
   const h = value => escape(String(value ?? ''));
   const tr = (key, params) => h(t(key, params));
   const button = (label, data, value = '') => `<button class="control" type="button" data-${data}="${h(value)}">${tr(label)}</button>`;
-  const canManage = () => state.snapshot.ssh_grants?.can_manage === true;
   const warnings = new Set(['target_ineligible','target_endpoint_unavailable','target_ambiguous','target_duplicate',
     'prior_target_requires_review','grant_in_flight','grant_uncertain','key_owned',
     'key_duplicate','invalid_public_key','invalid_target','ledger_stale','writer_stop_required',
-    'remote_verification_unavailable','target_verification_required','untrusted_management']);
+    'remote_verification_unavailable','target_verification_required']);
   const showError = (node, err) => {
     node.hidden = false;
     node.textContent = t(warnings.has(err.message) ? 'grant_error_'+err.message : 'grant_error');
@@ -43,7 +42,7 @@
     context = found;
     body.replaceChildren();
     statusText.textContent = '';
-    byId('grant-title').textContent = t(found.keysOnly ? (canManage() ? 'grant_edit_keys' : 'grant_keys') : found.person ? 'grant_person' : found.machine ? 'grant_machine' : 'grant_history');
+    byId('grant-title').textContent = t(found.keysOnly ? 'grant_edit_keys' : found.person ? 'grant_person' : found.machine ? 'grant_machine' : 'grant_history');
     if (!dialog.open) dialog.showModal();
     byId('grant-title').focus();
     void load();
@@ -60,15 +59,15 @@
   function keyForm(data) {
     const keys = data.keys.map(key => `<li class="grant-wrap"><code>${h(key.fingerprint)}</code>
       <p>${h(key.note)} · ${tr(key.disabled_at === null ? 'grant_key_on' : 'grant_key_off')}</p>
-      ${data.can_manage ? button(key.disabled_at === null ? 'grant_disable' : 'grant_enable','grant-switch',key.id) : ''}
+      ${button(key.disabled_at === null ? 'grant_disable' : 'grant_enable','grant-switch',key.id)}
       </li>`).join('');
     return `<section class="configuration-section"><h3>${tr('grant_keys')}</h3>
       ${keys ? '<ul>'+keys+'</ul>' : '<p>'+tr('grant_no_keys')+'</p>'}
-      ${data.can_manage ? `<form id="grant-key-form">
+      <form id="grant-key-form">
         <label><span>${tr('grant_public_key')}</span><textarea name="key" rows="2" maxlength="4096" required></textarea></label>
         <label><span>${tr('grant_device_note')}</span><input name="note" maxlength="160"></label>
         <button class="control" type="submit">${tr('grant_add_key')}</button>
-      </form>` : ''}</section>`;
+      </form></section>`;
   }
   function targetForm(data, machine, source) {
     const target = data.target ?? {};
@@ -78,7 +77,7 @@
         ${sources.map(item=>`<option value="${h(item.id)}" ${source===item.id?'selected':''}>${h(item.name || item.label || item.id)}</option>`).join('')}</select></label>` : ''}
       <p>${tr(!data.eligible ? 'grant_error_target_ineligible'
         : data.can_verify_on_assignment ? 'grant_target_managed' : 'grant_target_help')}</p>
-      ${data.can_manage && data.eligible && !data.can_verify_on_assignment ? `<form id="grant-target-form">
+      ${data.eligible && !data.can_verify_on_assignment ? `<form id="grant-target-form">
         <label><span>${tr('grant_host')}</span><input name="host" value="${h(target.host)}" maxlength="128" required></label>
         <label><span>${tr('grant_port')}</span><input name="port" type="number" value="${h(target.port ?? 22)}" min="1" max="65535" required></label>
         <label><span>${tr('grant_account')}</span><input name="account" value="${h(target.account)}" maxlength="32" required></label>
@@ -86,7 +85,7 @@
         <button class="control" type="submit">${tr('grant_save_target')}</button>
       </form>` : ''}
       ${data.connection ? connection(data.connection) : ''}
-      ${data.can_manage && target.verified ? button('grant_forget_target','grant-forget-target') : ''}</section>`;
+      ${target.verified ? button('grant_forget_target','grant-forget-target') : ''}</section>`;
   }
   function connection(data) {
     return `<details class="configuration-section"><summary>${tr('grant_connection')}</summary><p>${tr('grant_connection_help',{alias:data.alias})}</p>
@@ -110,8 +109,8 @@
           ${slot.note ? '<br>'+h(slot.note) : ''}</p>` : ''}
         ${slot.evidence ? `<p>${tr(JSON.parse(slot.evidence).platform || JSON.parse(slot.evidence).external ?
            'grant_observed_present':'grant_observed_absent')}</p>` : ''}
-        <div class="people-actions">${canManage() ? button('grant_inspect','grant-inspect',slot.id) : ''}
-          ${canManage() && ['external','written','possible'].includes(slot.status) ? button('grant_removed','grant-removed',slot.id) : ''}</div>
+        <div class="people-actions">${button('grant_inspect','grant-inspect',slot.id)}
+          ${['external','written','possible'].includes(slot.status) ? button('grant_removed','grant-removed',slot.id) : ''}</div>
         </li>`).join('')}</ul>` : `<p>${tr('grant_no_history')}</p>`}
       <div class="people-actions">${button('grant_refresh','grant-refresh')}
       ${data.next_before ? button('grant_older','grant-older',data.next_before) : ''}</div></section>`;

@@ -1,13 +1,21 @@
-"""Exercise the SSH grant UI against synthetic in-process HTTP and SQLite."""
+"""Exercise the SSH grant UI against synthetic HTTP and SQLite."""
 import argparse
 import base64
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from ipaddress import IPv4Address
 from pathlib import Path
+import socket
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
+import time
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 from fastapi.testclient import TestClient
+from starlette.responses import PlainTextResponse
+import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
 from resource_browser_smoke import open_api_page, ORIGIN
@@ -22,7 +30,69 @@ def key(n):
     return 'ssh-ed25519 '+base64.b64encode(KEY_PREFIX+bytes([n])*32).decode()
 
 
-def exercise(browser, screenshots=None):
+@contextmanager
+def grant_api(app, address):
+    if not address:
+        with TestClient(app,base_url=ORIGIN,client=('192.0.2.8',50000)) as api:
+            yield api
+        return
+
+    # Only the machine running this synthetic smoke can use the ephemeral listener.
+    async def local_peer(scope, receive, send):
+        if scope['type'] == 'http' and scope['client'][0] != address:
+            await PlainTextResponse('Synthetic fixture',status_code=403)(scope,receive,send)
+            return
+        await app(scope,receive,send)
+
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
+        listener.bind((address,0))
+        origin = f'http://{address}:{listener.getsockname()[1]}'
+        server = uvicorn.Server(uvicorn.Config(local_peer,proxy_headers=False,log_level='warning'))
+        thread = Thread(target=server.run,kwargs={'sockets':[listener]})
+        thread.start()
+        try:
+            with httpx.Client(base_url=origin,headers={'origin':origin},trust_env=False) as api:
+                deadline = time.monotonic()+10
+                while not server.started:
+                    if not thread.is_alive() or time.monotonic() >= deadline:
+                        raise RuntimeError('Synthetic HTTP server failed to start')
+                    time.sleep(.02)
+                yield api
+        finally:
+            server.should_exit = True
+            thread.join()
+
+
+def grant_page(browser,api,address):
+    if not address:
+        return open_api_page(browser,api,has_touch=True)
+    page = browser.new_page(viewport={'width':1440,'height':1000},has_touch=True)
+    errors = []
+    page.on('pageerror',lambda error: errors.append(str(error)))
+    response = page.goto(str(api.base_url))
+    assert response.ok and response.server_addr()['ipAddress'] == address
+    assert page.evaluate("location.protocol === 'http:'")
+    return page, errors
+
+
+def browser_save(page, path, button, status, address):
+    with page.expect_response(lambda response: urlsplit(response.url).path == path
+                              and response.request.method in ('POST','PUT')) as saved:
+        button.click()
+    response = saved.value
+    assert response.status == status
+    if address:
+        headers = response.request.all_headers()
+        url = urlsplit(response.url)
+        assert response.server_addr()['ipAddress'] == address
+        assert headers['origin'] == f'{url.scheme}://{url.netloc}'
+        # Chromium may omit Fetch Metadata on an insecure HTTP origin.
+        assert headers.get('sec-fetch-site') in (None,'same-origin')
+        assert headers['content-type'] == 'application/json'
+        assert 'authorization' not in headers
+
+
+def exercise(browser, screenshots=None, address=None):
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         rsa = root/'browser-rsa'
@@ -47,13 +117,13 @@ def exercise(browser, screenshots=None):
                 'state':'observed','platform':False,'external':False}
 
         monitor.ssh_grants.ssh = mock_ssh
-        with TestClient(create_app(config,monitor=monitor),base_url=ORIGIN,client=('127.0.0.1',50000)) as api:
+        with grant_api(create_app(config,monitor=monitor),address) as api:
             alice,bob,carol = [api.post('/api/people',json={'name':name}).json()['id']
                                for name in ('Alice','Bob','Carol')]
             api.post('/api/ssh-grants/keys/'+str(carol),json={'public_key':key(7)}).raise_for_status()
             api.post('/api/ssh-grants/keys/'+str(alice),json={'public_key':key(1)}).raise_for_status()
             api.put('/api/machines/fixture/assignees',json={'person_ids':[alice]}).raise_for_status()
-            page, errors = open_api_page(browser,api,has_touch=True)
+            page, errors = grant_page(browser,api,address)
             try:
                 page.set_default_timeout(7000)
                 expect(page.locator('[data-grant-history]')).to_be_visible(timeout=7000)
@@ -65,10 +135,10 @@ def exercise(browser, screenshots=None):
                 expect(dialog).to_contain_text('编辑 SSH 公钥')
                 text = dialog.get_by_label('粘贴单行 SSH 公钥（.pub）')
                 text.fill(key(5))
-                dialog.locator('#grant-key-form button').click()
+                browser_save(page,f'/api/ssh-grants/keys/{bob}',dialog.locator('#grant-key-form button'),201,address)
                 expect(dialog.locator('[data-grant-switch]')).to_have_count(1)
                 if screenshots:
-                    page.screenshot(path=screenshots/'AN-415-people-list-editor.png', animations='disabled')
+                    page.screenshot(path=screenshots/'people-key-editor.png', animations='disabled')
                 page.locator('#grant-close').click()
                 person_action.click()
                 expect(dialog).to_contain_text('Bob')
@@ -137,8 +207,10 @@ def exercise(browser, screenshots=None):
                 assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth')
                 assert field.locator('button[type=submit]').bounding_box()['height'] >= 44
                 page.set_viewport_size({'width':1440,'height':900})
-                field.locator('button[type=submit]').click()
+                browser_save(page,'/api/ssh-grants/targets/fixture',field.locator('button[type=submit]'),200,address)
                 expect(dialog.locator('[data-grant-copy=config]')).to_have_count(1)
+                if screenshots:
+                    page.screenshot(path=screenshots/'target-verified.png', animations='disabled')
                 assert not api.get('/api/ssh-grants/history').json()['slots']
                 dialog.locator('details summary').first.click()
                 expect(dialog.locator('pre').last).to_contain_text('[2001:db8::7]:2222')
@@ -148,12 +220,12 @@ def exercise(browser, screenshots=None):
                 page.locator('#assignee-options input[aria-label=Bob]').check()
                 assert page.locator('#assignee-grant, #grant-resend').count() == 0
                 assert api.get('/api/ssh-grants/history').json()['slots'] == []
-                page.locator('#assignee-save').click()
+                browser_save(page,'/api/machines/fixture/assignees',page.locator('#assignee-save'),200,address)
                 expect(page.locator('#assignee-dialog')).not_to_be_visible()
                 expect(page.locator('#machine-dialog [data-grant-save-status]')).to_contain_text('已写入 3 把')
                 assert not page.locator('#grant-confirm-dialog').is_visible()
                 if screenshots:
-                    page.screenshot(path=screenshots/'AN-415-machine-save.png', animations='disabled')
+                    page.screenshot(path=screenshots/'machine-save.png', animations='disabled')
                 page.locator('#machine-cancel').click()
                 page.locator('[data-grant-machine="fixture"]').click()
                 used = dialog.locator('#grant-used-section')
@@ -180,12 +252,10 @@ def exercise(browser, screenshots=None):
                 editor.locator('[type=submit]').click()
                 expect(editor).to_be_hidden()
                 assert not api.get(f'/api/ssh-grants/history?person={carol}').json()['slots']
-                with page.expect_response(lambda response: '/api/allocations/batch' in response.url) as saved:
-                    page.locator('#allocation-save').click()
-                assert saved.value.status == 200
+                browser_save(page,'/api/allocations/batch',page.locator('#allocation-save'),200,address)
                 expect(page.locator('[data-grant-save-status=canvas]')).to_contain_text('已写入 1 把')
                 if screenshots:
-                    page.screenshot(path=screenshots/'AN-415-canvas-save.png', animations='disabled')
+                    page.screenshot(path=screenshots/'canvas-save.png', animations='disabled')
                 page.locator('#allocation-mobile [data-allocation-edit=fixture]').click()
                 editor.locator(f'[name=person_ids][value="{bob}"]').uncheck()
                 editor.locator('[type=submit]').click()
@@ -222,6 +292,9 @@ def exercise(browser, screenshots=None):
                 assert not errors, errors
             finally:
                 page.close()
+    if address:
+        print('PASS: TCP non-loopback plain HTTP with native Chromium requests and same-origin JSON headers;'
+              ' no credentials; key POST 201, target PUT 200, machine PUT 200, canvas POST 200')
     print('PASS: list and person-detail multi-key editing, both ordinary saves, draft and remove without dispatch, '
           'usage counts and history, unbound failure visibility, manual reconciliation, bilingual/forced-colors/narrow dialogs')
 
@@ -512,10 +585,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--browser')
     parser.add_argument('--screenshots', type=Path)
+    parser.add_argument('--http-address', type=IPv4Address,
+                        help='local non-loopback private IPv4 for a native TCP browser test')
     args = parser.parse_args()
+    address = args.http_address
+    if address and (not address.is_private or address.is_loopback or address.is_unspecified):
+        parser.error('--http-address requires a local non-loopback private IPv4')
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
-        with p.chromium.launch(executable_path=args.browser) as browser:
-            exercise(browser,args.screenshots)
+        with p.chromium.launch(executable_path=args.browser,args=['--no-proxy-server'] if address else []) as browser:
+            exercise(browser,args.screenshots,str(address) if address else None)
             exercise_managed(browser,args.screenshots)

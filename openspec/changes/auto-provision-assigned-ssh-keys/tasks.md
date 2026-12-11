@@ -9,7 +9,7 @@
 
 ## 3. Delivery
 
-- [ ] 3.1 Run the complete regression and strict checks and the isolated single-key OpenSSH fixture. Record evidence and prepare the local candidate.
+- [x] 3.1 Run the complete regression and strict checks and the isolated single-key OpenSSH fixture. Record evidence and prepare the local candidate.
 - [ ] 3.2 Independent review via AN-414.
 
 ## Workflow follow-up

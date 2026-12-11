@@ -4,6 +4,7 @@
   const dialog = byId('grant-dialog'), body = byId('grant-body'), error = byId('grant-error');
   const timelineDialog = byId('grant-timeline-dialog'), timelineList = byId('grant-timeline-list');
   const timelineError = byId('grant-timeline-error'), timelineOlder = byId('grant-timeline-older');
+  const timelineChart = byId('grant-timeline-chart'), timelineState = byId('grant-timeline-state');
   let timeline;
   const confirmDialog = byId('grant-confirm-dialog'), submit = byId('grant-confirm-submit');
   const confirmError = byId('grant-confirm-error'), statusText = byId('grant-status');
@@ -118,9 +119,12 @@
   function usagePath(found) {
     return '/usage?'+(found.person ? 'person='+found.person.id : 'source='+encodeURIComponent(found.machine.id));
   }
-  function timeTag(at) {
+  function timeTag(at, exact = false) {
+    const format = exact ? {year:'numeric',month:'short',day:'numeric',
+      hour:'2-digit',minute:'2-digit',second:'2-digit',...(at % 1000 ? {fractionalSecondDigits:3} : {})}
+      : {dateStyle:'short',timeStyle:'medium'};
     return at === null ? '—' :
-      `<time class="mono" datetime="${h(new Date(at).toISOString())}">${h(i18n.date(at,{dateStyle:'short',timeStyle:'medium'}))}</time>`;
+      `<time class="mono" datetime="${h(new Date(at).toISOString())}">${h(i18n.date(at,format))}</time>`;
   }
 
   function usedList(found, usage) {
@@ -140,41 +144,144 @@
       }).join('')+'</ul>' : '<p>'+tr('grant_no_history')+'</p>'}</section>`;
   }
 
+  function paintTimelineChart(events) {
+    timelineChart.hidden = !events.length;
+    if (!events.length) return;
+    const first = new Date(events.at(-1).at), last = new Date(events[0].at);
+    const day = date => Date.UTC(date.getFullYear(),date.getMonth(),date.getDate()) / 86400000;
+    const days = day(last)-day(first)+1;
+    first.setHours(0,0,0,0);
+    const dateAt = offset => {
+      const date = new Date(first);
+      date.setDate(first.getDate()+offset);
+      return +date;
+    };
+    const from = +first, to = dateAt(days);
+    const ratio = at => (Math.max(from,Math.min(to,at))-from)/(to-from)*100;
+    const ticks = [];
+    if (days === 1) {
+      for (let i=0; i<4; i++) ticks.push(from+(to-from)*i/4);
+    } else {
+      const count = Math.min(4,days);
+      for (let i=0; i<count; i++) ticks.push(dateAt(Math.floor(i*days/count)));
+    }
+    const positions = ticks.map(ratio);
+    const tickMarkup = ticks.map((at,i) => {
+      const width = (positions[i+1] ?? 100)-positions[i];
+      const fmt = days === 1 ? {hour:'2-digit',minute:'2-digit',hourCycle:'h23'}
+        : {month:'short',day:'numeric',...(day(last)-day(first) >= 365 ? {year:'numeric'} : {})};
+      return `<span style="--width:${width}%">${h(i18n.date(at,fmt))}</span>`;
+    }).join('');
+    const rules = positions.slice(1).map(left => `<i class="grant-axis-rule" style="--left:${left}%"></i>`).join('');
+
+    const spans = new Map(), writes = new Map();
+    for (const event of events) {
+      if (event.span) spans.set(event.span.id,event.span);
+      if (event.type === 'delivered') writes.set(event.at,(writes.get(event.at) ?? 0)+1);
+    }
+    const lanes = [];
+    const kinds = new Set();
+    const plotted = [...spans.values()].sort((a,b) => (a.start ?? a.end)-(b.start ?? b.end));
+    for (const span of plotted) {
+      const start = span.start ?? span.end;
+      const end = span.end ?? to;
+      if (end < from || start > to || end < start) continue;
+      const left = ratio(start), right = ratio(end);
+      const clipped = start < from || end > to;
+      const style = span.start === null ? 'unknown' : span.end === null ? 'open' : 'closed';
+      kinds.add(style);
+      if (clipped) kinds.add('clipped');
+      let lane = lanes.find(row => row.end < left);
+      if (!lane) { lane = {end:0,items:[]}; lanes.push(lane); }
+      lane.end = right;
+      const clip = (start < from ? ' clipped-start' : '')+(end > to ? ' clipped-end' : '');
+      lane.items.push(`<span class="grant-axis-span ${style}${clip}${left === right ? ' instant' : ''}"
+        style="--left:${left}%;--width:${right-left}%">${left === right ? '' :
+          `<b>${tr(style === 'open' ? 'grant_timeline_open_short' : 'grant_timeline_closed')}</b>`}</span>`);
+    }
+    const points = [...writes].map(([at,count]) => {
+      const left = ratio(at);
+      return `<span class="grant-axis-write${left > 85 ? ' near-end' : ''}" data-count="${count}" style="--left:${left}%">
+        <i></i>${count > 1 ? '<b>'+h(i18n.number(count))+'</b>' : ''}</span>`;
+    }).join('');
+    const assignment = lanes.length ? lanes.map(row =>
+      `<div class="grant-axis-track">${rules}${row.items.join('')}</div>`).join('') : `<div class="grant-axis-track">${rules}</div>`;
+    const legends = ['closed','open','unknown','clipped'].filter(kind => kinds.has(kind)).map(kind =>
+      `<span><i class="grant-axis-sample ${kind}"></i>${tr('grant_timeline_'+kind)}</span>`).join('');
+    timelineChart.innerHTML = `<div class="grant-axis-grid">
+      <span class="grant-axis-label"></span><div class="grant-axis-ticks">${tickMarkup}</div>
+      <strong class="grant-axis-label">${tr('grant_timeline_assignment')}</strong><div>${assignment}</div>
+      <strong class="grant-axis-label">${tr('grant_timeline_delivery')}</strong><div class="grant-axis-track">${rules}${points}</div>
+    </div><div class="grant-axis-legend">${legends}</div>`;
+  }
+
   async function loadTimeline() {
     const found = timeline;
+    if (!found || found.loading) return;
+    found.loading = true;
     const params = new URLSearchParams({machine:found.machine,person:found.person});
     if (found.before) params.set('before',found.before);
-    timelineOlder.disabled = true;
+    timelineOlder.setAttribute('aria-disabled','true');
     timelineError.hidden = true;
+    timelineState.textContent = t('grant_timeline_loading');
     timelineList.setAttribute('aria-busy','true');
     try {
       const data = await request('/usage/timeline?'+params);
       if (timeline !== found || !timelineDialog.open) return;
-      byId('grant-timeline-range').innerHTML = tr('grant_timeline_range') + ' · '
-        + timeTag(data.oldest_at) + ' – ' + timeTag(data.latest_at);
+      if (data.oldest_at != null && data.latest_at != null) {
+        byId('grant-timeline-range').innerHTML = tr('grant_timeline_range') + ' · '
+          + timeTag(data.oldest_at) + ' – ' + timeTag(data.latest_at);
+      }
+      const previous = timelineList.lastElementChild;
       timelineList.insertAdjacentHTML('beforeend',data.events.map(event =>
-        `<li data-event-type="${h(event.type)}">${tr('grant_timeline_event_'+event.type)} · ${timeTag(event.at)}</li>`).join(''));
+        `<li tabindex="-1" data-event-type="${h(event.type)}">${timeTag(event.at,true)}
+          <span>${tr('grant_timeline_event_'+event.type)}${event.type === 'released' && event.span?.start === null
+            ? ' · '+tr('grant_timeline_unknown') : ''}</span></li>`).join(''));
+      found.events.push(...data.events);
+      paintTimelineChart(found.events);
+      byId('grant-timeline-undated').hidden = !data.undated_open;
       found.before = data.next_before;
-      if (!found.before && document.activeElement === timelineOlder) timelineList.focus();
+      byId('grant-timeline-scope').hidden = !found.before;
+      timelineOlder.textContent = t('grant_timeline_older');
+      timelineState.textContent = !found.events.length ? t('grant_timeline_empty') : found.before
+        ? t('grant_timeline_partial') : t('grant_timeline_loaded',{count:i18n.number(found.events.length)});
+      if (document.activeElement === timelineOlder) {
+        const added = previous ? previous.nextElementSibling : timelineList.firstElementChild;
+        (added ?? timelineList).focus();
+      }
       timelineOlder.hidden = !found.before;
-    } catch (err) {
-      if (timeline === found && timelineDialog.open) showError(timelineError,err);
+    } catch {
+      if (timeline === found && timelineDialog.open) {
+        timelineState.textContent = found.before ? t('grant_timeline_partial') : '';
+        timelineError.textContent = t('grant_timeline_error');
+        timelineError.hidden = false;
+        timelineOlder.textContent = t('grant_timeline_retry');
+        timelineOlder.hidden = false;
+      }
     } finally {
       if (timeline === found) {
-        timelineOlder.disabled = false;
+        found.loading = false;
+        timelineOlder.removeAttribute('aria-disabled');
         timelineList.removeAttribute('aria-busy');
       }
     }
   }
 
   function openTimeline(selected) {
-    timeline = {machine:selected.dataset.grantTimeline,person:selected.dataset.timelinePerson};
+    timeline = {machine:selected.dataset.grantTimeline,person:selected.dataset.timelinePerson,events:[]};
     timelineList.replaceChildren();
+    timelineChart.replaceChildren();
+    timelineChart.hidden = true;
+    byId('grant-timeline-undated').hidden = true;
+    byId('grant-timeline-scope').hidden = true;
     byId('grant-timeline-range').textContent = '';
+    byId('grant-timeline-zone').textContent = t('grant_timeline_zone',{zone:Intl.DateTimeFormat().resolvedOptions().timeZone});
     byId('grant-timeline-pair').textContent = selected.dataset.timelineLabel;
     timelineOlder.hidden = true;
+    // Ensure the native dialog remembers the invoker even on browsers that don't focus a clicked button.
+    selected.focus({preventScroll:true});
     timelineDialog.showModal();
-    byId('grant-timeline-title').focus();
+    timelineDialog.scrollTop = 0;
     void loadTimeline();
   }
 

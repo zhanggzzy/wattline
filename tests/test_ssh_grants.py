@@ -418,9 +418,16 @@ def test_usage_timeline_only_uses_recorded_dates_and_stable_pair_ids(local):
     assert store.usage(projection,{alice:'Alice renamed'},identities=('id',)) == [rows['machine']]
     page = store.usage_timeline(('id',),alice,None,2)
     assert (page['oldest_at'],page['latest_at']) == (t0,t0+3000)
-    assert page['events'] == [{'at':t0+3000,'type':'assigned'},{'at':t0+2000,'type':'released'}]
+    active, released = page['events']
+    assert (active['at'],active['type'],active['span']['start'],active['span']['end']) == (
+        t0+3000,'assigned',t0+3000,None)
+    assert (released['at'],released['type'],released['span']['start'],released['span']['end']) == (
+        t0+2000,'released',t0,t0+2000)
+    assert active['span']['id'] != released['span']['id']
     older = store.usage_timeline(('id',),alice,tuple(map(int,page['next_before'].split(':'))),2)
-    assert older['events'] == [{'at':t0+1000,'type':'delivered'},{'at':t0,'type':'assigned'}]
+    assert older['events'] == [{'at':t0+1000,'type':'delivered'},
+                               {'at':t0,'type':'assigned','span':released['span']}]
+    assert page['undated_open'] is False
     assert older['next_before'] is None
     with pytest.raises(GrantError) as ex:
         store.usage_timeline(('id2',),bob,None,50)
@@ -433,6 +440,13 @@ def test_usage_timeline_only_uses_recorded_dates_and_stable_pair_ids(local):
     timeline = store.usage_timeline(('id',),alice,None,50)
     assert [item['type'] for item in timeline['events']] == ['assigned','released','delivered']
     assert timeline['oldest_at'] == t0+1000
+    assert timeline['events'][1]['span'] == {'id':released['span']['id'],'start':None,'end':t0+2000}
+    with history.connect() as db:
+        db.execute("""UPDATE resource_assignment_spans SET started_at=NULL,start_known=0,observed_baseline_at=?
+                      WHERE resource_key='id' AND person_id=? AND ended_at IS NULL""", (t0+3000,alice))
+    undated = store.usage_timeline(('id',),alice,None,50)
+    assert undated['undated_open'] is True
+    assert [item['type'] for item in undated['events']] == ['released','delivered']
 
 
 def test_old_idempotent_receipt_is_not_a_second_dated_write(local):

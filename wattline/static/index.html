@@ -192,13 +192,28 @@
     <button id="grant-close" type="button" class="control" data-i18n="grant_close">关闭</button>
   </div>
 </dialog>
-<dialog class="machine-dialog" id="grant-timeline-dialog" aria-labelledby="grant-timeline-title">
-  <h2 id="grant-timeline-title" tabindex="-1" data-i18n="grant_timeline_title">人机时间线</h2>
-  <p id="grant-timeline-pair" class="grant-wrap"></p>
-  <p id="grant-timeline-range"></p>
-  <p data-i18n="grant_timeline_help">仅列出已记录的事件，最新在前。释放分配不会撤销 SSH 公钥。</p>
-  <ol id="grant-timeline-list" tabindex="-1"></ol>
-  <p id="grant-timeline-error" class="form-error" role="alert" hidden></p>
+<dialog class="machine-dialog" id="grant-timeline-dialog" aria-labelledby="grant-timeline-title" aria-describedby="grant-timeline-pair">
+  <header class="panel-head grant-timeline-head">
+    <div>
+      <p class="eyebrow" data-i18n="grant_timeline_eyebrow">WATTLINE / 人机历史</p>
+      <h2 id="grant-timeline-title" tabindex="-1" autofocus data-i18n="grant_timeline_title">人机时间线</h2>
+      <p id="grant-timeline-pair" class="grant-wrap"></p>
+    </div>
+  </header>
+  <div class="panel-body grant-timeline-body">
+    <div class="grant-timeline-caption">
+      <p id="grant-timeline-range"></p>
+      <p id="grant-timeline-zone"></p>
+    </div>
+    <p id="grant-timeline-scope" data-i18n="grant_timeline_partial" hidden>当前仅显示已加载的记录，还有更早的记录。</p>
+    <div id="grant-timeline-chart" aria-hidden="true" hidden></div>
+    <p data-i18n="grant_timeline_help">仅列出已记录的事件，最新在前。释放分配不会撤销 SSH 公钥。</p>
+    <p id="grant-timeline-undated" data-i18n="grant_timeline_undated" hidden>另有分配没有记录开始或释放时间，无法定位在日期轴上。</p>
+    <h3 id="grant-timeline-events" data-i18n="grant_timeline_events">时间线事件</h3>
+    <ol id="grant-timeline-list" aria-labelledby="grant-timeline-events" tabindex="-1"></ol>
+    <p id="grant-timeline-state" role="status"></p>
+    <p id="grant-timeline-error" class="form-error" role="alert" hidden></p>
+  </div>
   <div class="dialog-actions">
     <button class="control" id="grant-timeline-older" type="button" data-i18n="grant_timeline_older" hidden>查看更早记录</button>
     <button class="control" id="grant-timeline-close" type="button" data-i18n="grant_close">关闭</button>

@@ -1,9 +1,11 @@
 """Exercise the SSH grant UI against synthetic in-process HTTP and SQLite."""
 import argparse
 import base64
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect, sync_playwright
@@ -224,13 +226,89 @@ def exercise(browser, screenshots=None):
           'usage counts and history, unbound failure visibility, manual reconciliation, bilingual/forced-colors/narrow dialogs')
 
 
+def exercise_timeline_states(page, button, timeline):
+    """Exercise loading and pagination at the HTTP boundary with synthetic edge cases."""
+    start = 1_796_889_600_000
+    hour = 3_600_000
+    span = {'id':'first','start':start,'end':start+49*hour}
+    active = {'id':'open','start':start+48*hour,'end':None}
+    unknown = {'id':'unknown','start':None,'end':start+49*hour}
+    older = [{'at':start,'type':'assigned','span':span},{'at':start-hour,'type':'delivered'}]
+    first = [{'at':item['end'],'type':'released','span':item} for item in [span,unknown]]
+    first += [{'at':active['start'],'type':'assigned','span':active}]
+    first += [{'at':start+47*hour,'type':'delivered'}]*3
+    first += [{'at':start+46*hour-i*60_000,'type':'delivered'} for i in range(44)]
+    bounds = {'oldest_at':older[-1]['at'],'latest_at':first[0]['at'],'undated_open':True}
+    cursor = f"{first[-1]['at']}:2:1"
+    captured = []
+    pattern = '**/api/ssh-grants/usage/timeline?*'
+    page.route(pattern, lambda route: captured.append(route))
+    try:
+        status = timeline.locator('#grant-timeline-state')
+        retry = timeline.locator('#grant-timeline-older')
+        events = timeline.locator('#grant-timeline-list li')
+        chart = timeline.locator('#grant-timeline-chart')
+        button.press('Enter')
+        expect(status).to_contain_text('正在加载')
+        expect(timeline.locator('#grant-timeline-list')).to_have_attribute('aria-busy','true')
+        assert len(captured) == 1
+        captured.pop().fulfill(status=503,json={'detail':{'code':'failed'}})
+        expect(timeline.get_by_role('alert')).to_contain_text('无法加载')
+        expect(retry).to_have_text('重试加载')
+        retry.click()
+        expect(status).to_contain_text('正在加载')
+        captured.pop().fulfill(json={**bounds,'events':first,'next_before':cursor})
+        expect(events).to_have_count(50)
+        expect(events.first).to_be_focused()
+        expect(status).to_contain_text('还有更早的记录')
+        expect(chart.locator('.grant-axis-span.closed.clipped-start')).to_have_count(1)
+        expect(chart.locator('.grant-axis-span.unknown.instant')).to_have_count(1)
+        expect(chart.locator('.grant-axis-track:has(.grant-axis-span)')).to_have_count(3)
+        expect(chart.locator('.grant-axis-write[data-count="3"]')).to_have_count(1)
+        expect(timeline.locator('#grant-timeline-undated')).to_be_visible()
+        assert sum('下发公钥' in text for text in events.all_text_contents()) == 47
+        page.set_viewport_size({'width':320,'height':850})
+        expect(chart).to_be_hidden()
+        retry.press('Enter')
+        expect(status).to_contain_text('正在加载')
+        request = captured.pop()
+        assert parse_qs(urlsplit(request.request.url).query)['before'] == [cursor]
+        request.fulfill(status=503,json={'detail':{'code':'failed'}})
+        expect(retry).to_have_text('重试加载')
+        expect(events).to_have_count(50)
+        retry.press('Enter')
+        expect(status).to_contain_text('正在加载')
+        request = captured.pop()
+        assert parse_qs(urlsplit(request.request.url).query)['before'] == [cursor]
+        request.fulfill(json={**bounds,'events':older,'next_before':None})
+        expect(events).to_have_count(52)
+        expect(events.nth(50)).to_be_focused()
+        expect(retry).to_be_hidden()
+        expect(status).to_contain_text('52')
+        page.keyboard.press('Escape')
+        expect(button).to_be_focused()
+
+        button.click()
+        expect(status).to_contain_text('正在加载')
+        captured.pop().fulfill(json={'oldest_at':None,'latest_at':None,'events':[],
+                                    'next_before':None,'undated_open':False})
+        expect(status).to_contain_text('没有返回')
+        expect(chart).to_be_hidden()
+        expect(events).to_have_count(0)
+        timeline.locator('#grant-timeline-close').click()
+        expect(button).to_be_focused()
+    finally:
+        page.unroute(pattern)
+
+
 def exercise_managed(browser, screenshots=None):
     with TemporaryDirectory() as temporary:
         host = 'managed-fixture.invalid'
         node = Machine(id='fixture',name='Synthetic managed Linux',mode='ssh',ssh_alias=host,
                        ssh_user='fixture',ssh_auth_mode='managed',expected_host_id='a'*32)
         config = Config(data_dir=Path(temporary),machines=(node,))
-        clock = [1_800_000_000_000]
+        assigned_at = int(datetime(2026,12,10,1,tzinfo=timezone.utc).timestamp()*1000)
+        clock = [assigned_at]
         monitor = Monitor(config,clock=lambda:clock[0])
         monitor.start_sampler = lambda _node: None
         monitor.history.prepare()
@@ -247,6 +325,7 @@ def exercise_managed(browser, screenshots=None):
                 assert 'key' not in options
                 return {'state':'observed','platform':False,'external':True}
             assert options['key'] == key(1)
+            clock[0] += 60_000
             return {'state':'written','platform':True,'external':False}
 
         monitor.ssh_grants.ssh = mock_ssh
@@ -283,13 +362,13 @@ def exercise_managed(browser, screenshots=None):
                 first, = api.get(machine_usage).raise_for_status().json()['pairs']
                 assert first['last_delivered_at'] == clock[0] and first['last_released_at'] is None
 
-                clock[0] += 60_000
+                clock[0] = assigned_at+9*3_600_000
                 released_at = clock[0]
                 page.locator('#machine-dialog [data-edit-assignees]').click()
                 page.locator('#assignee-options input[aria-label=Alice]').uncheck()
                 page.locator('#assignee-save').click()
                 expect(page.locator('#assignee-dialog')).to_be_hidden()
-                clock[0] += 60_000
+                clock[0] = assigned_at+24*3_600_000
                 page.locator('#machine-dialog [data-edit-assignees]').click()
                 page.locator('#assignee-options input[aria-label=Alice]').check()
                 page.locator('#assignee-save').click()
@@ -316,8 +395,11 @@ def exercise_managed(browser, screenshots=None):
                 machine_times = usage.locator('time').evaluate_all("els => els.map(el => el.dateTime)")
                 expect(usage.locator('time')).to_have_count(2)
                 button = usage.locator('[data-grant-timeline]')
-                button.click()
+                if screenshots:
+                    page.screenshot(path=screenshots/'AN-417-machine-entry.png', animations='disabled')
+                button.press('Enter')
                 timeline = page.locator('#grant-timeline-dialog')
+                expect(timeline.locator('h2')).to_be_focused()
                 expect(timeline).to_contain_text('释放分配不会撤销 SSH 公钥')
                 expect(timeline.locator('#grant-timeline-range')).to_contain_text('已记录日期范围')
                 entries = timeline.locator('#grant-timeline-list li')
@@ -325,8 +407,23 @@ def exercise_managed(browser, screenshots=None):
                 assert entries.evaluate_all('els => els.map(el => el.dataset.eventType)') == [
                     'assigned','released','delivered','assigned']
                 machine_events = entries.all_text_contents()
+                chart = timeline.locator('#grant-timeline-chart')
+                expect(chart).to_be_visible()
+                expect(chart.locator('.grant-axis-span.closed')).to_have_count(1)
+                expect(chart.locator('.grant-axis-span.open')).to_have_count(1)
+                expect(chart.locator('.grant-axis-write[data-count="1"]')).to_have_count(1)
+                def position(selector):
+                    return chart.locator(selector).evaluate("""el => [
+                    parseFloat(el.style.getPropertyValue('--left')),
+                    parseFloat(el.style.getPropertyValue('--width'))]""")
+                closed, width = position('.grant-axis-span.closed')
+                delivery = position('.grant-axis-write')[0]
+                active = position('.grant-axis-span.open')[0]
+                assert closed < delivery < closed+width < active
+                assert abs((delivery-closed) / width - 1/540) < .00001  # 1 min / 9 h
+                machine_chart = chart.inner_html()
                 if screenshots:
-                    page.screenshot(path=screenshots/'AN-415-shared-timeline.png', animations='disabled')
+                    page.screenshot(path=screenshots/'AN-417-timeline-wide.png', animations='disabled')
                 page.keyboard.press('Escape')
                 expect(button).to_be_focused()
                 page.locator('#grant-close').click()
@@ -334,15 +431,81 @@ def exercise_managed(browser, screenshots=None):
                 page.locator(f'#people-page [data-grant-person="{alice}"]').first.click()
                 expect(usage.locator('time')).to_have_count(2)
                 assert usage.locator('time').evaluate_all("els => els.map(el => el.dateTime)") == machine_times
-                usage.locator('[data-grant-timeline]').click()
+                if screenshots:
+                    page.screenshot(path=screenshots/'AN-417-person-entry.png', animations='disabled')
+                button.click()
                 expect(entries).to_have_count(4)
                 assert entries.all_text_contents() == machine_events
-                page.set_viewport_size({'width':320,'height':850})
+                assert chart.inner_html() == machine_chart
+                for width in (1440,975,850,730,515,390,320):
+                    page.set_viewport_size({'width':width,'height':850})
+                    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                    assert timeline.evaluate('el => el.scrollWidth <= el.clientWidth')
+                expect(chart).to_be_hidden()
+                expect(entries).to_have_count(4)
+                close = timeline.locator('#grant-timeline-close')
+                assert min(close.bounding_box()[d] for d in ('width','height')) >= 44
+                if screenshots:
+                    page.set_viewport_size({'width':390,'height':850})
+                    page.screenshot(path=screenshots/'AN-417-timeline-narrow.png', animations='disabled')
+                close.click()
+                expect(button).to_be_focused()
+                assert min(button.bounding_box()[d] for d in ('width','height')) >= 44
+                page.set_viewport_size({'width':850,'height':850})
+                page.evaluate("document.documentElement.style.fontSize = '200%'")
+                button.press('Enter')
+                expect(entries).to_have_count(4)
+                expect(chart).to_be_hidden()
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 assert timeline.evaluate('el => el.scrollWidth <= el.clientWidth')
+                page.keyboard.press('Escape')
+                expect(button).to_be_focused()
+                page.evaluate("document.documentElement.style.fontSize = ''")
+                page.set_viewport_size({'width':1440,'height':900})
+                exercise_timeline_states(page,button,timeline)
+                page.locator('#grant-close').click()
+                page.locator('#locale-select').select_option('en')
+                page.locator(f'#people-page [data-grant-person="{alice}"]').first.click()
+                button.press('Enter')
+                expect(entries).to_have_count(4)
+                expect(entries.first).to_contain_text('Assigned')
+                page.emulate_media(forced_colors='active',contrast='more',reduced_motion='reduce')
+                page.set_viewport_size({'width':1440,'height':900})
+                expect(chart).to_be_visible()
+                point = chart.locator('.grant-axis-write i')
+                assert point.evaluate("""el => {
+                  const css = getComputedStyle(el);
+                  return css.borderTopStyle === 'solid' && css.borderTopColor !== css.backgroundColor;
+                }""")
+                assert chart.locator('.grant-axis-span.open').evaluate(
+                    'el => getComputedStyle(el).borderTopStyle') == 'dashed'
+                page.keyboard.press('Tab')
+                expect(close).to_be_focused()
+                assert close.evaluate("""el => {
+                  const css = getComputedStyle(el);
+                  return el.matches(':focus-visible') && css.outlineWidth === '3px' && css.outlineOffset === '3px';
+                }""")
+                if screenshots:
+                    page.screenshot(path=screenshots/'AN-417-timeline-forced-colors.png', animations='disabled')
+                for width in (1440,975,850,730,515,390,320):
+                    page.set_viewport_size({'width':width,'height':850})
+                    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                    assert timeline.evaluate('el => el.scrollWidth <= el.clientWidth')
+                page.set_viewport_size({'width':850,'height':850})
+                page.evaluate("document.documentElement.style.fontSize = '200%'")
+                expect(chart).to_be_hidden()
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), page.evaluate("""() =>
+                    [...document.querySelectorAll('body *')].filter(el => el.getBoundingClientRect().right > innerWidth + 1)
+                      .slice(0,15).map(el => [el.tagName, el.id, el.className, el.getBoundingClientRect().right])""")
+                assert timeline.evaluate('el => el.scrollWidth <= el.clientWidth')
+                expect(entries).to_have_count(4)
+                page.keyboard.press('Escape')
+                expect(button).to_be_focused()
                 assert not errors, errors
             finally:
                 page.close()
-    print('PASS: managed first save and shared dated timeline from both sides, two assignments / one release / one delivery')
+    print('PASS: managed first save, both entrances and proportional timeline, narrow and 200% lists, keyboard and forced colors')
+    print('PASS: loading, errors and retry, empty and unknown history, grouped writes, overlap and 52-event pagination')
 
 
 if __name__ == '__main__':

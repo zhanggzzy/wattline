@@ -1539,10 +1539,250 @@
     box-shadow: var(--shadow-lg);
   }
 
-  #grant-dialog, #grant-confirm-dialog, #grant-timeline-dialog {
+  #grant-dialog, #grant-confirm-dialog {
     padding: 1rem;
     overflow-wrap: anywhere;
   }
+
+  #grant-timeline-dialog {
+    width: min(57rem, calc(100% - 1rem));
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+  }
+
+  .grant-timeline-head {
+    background: var(--bg-subtle);
+  }
+
+  #grant-timeline-title {
+    font-size: var(--text-lg);
+    margin-block: .35rem;
+  }
+
+  .grant-timeline-head p,
+  .grant-timeline-caption p {
+    margin: 0;
+  }
+
+  #grant-timeline-pair {
+    margin-block-start: .35rem;
+    font-weight: 650;
+  }
+
+  .grant-timeline-body {
+    container: grant-history / inline-size;
+  }
+
+  .grant-timeline-caption {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 1.25rem;
+    justify-content: space-between;
+  }
+
+  .grant-timeline-caption,
+  #grant-timeline-list time,
+  #grant-timeline-scope,
+  #grant-timeline-state {
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+
+  #grant-timeline-scope,
+  .grant-timeline-body > [data-i18n] {
+    margin-block-start: .65rem;
+  }
+
+  #grant-timeline-state:empty { margin: 0; }
+
+  #grant-timeline-list {
+    padding-inline-start: 1.4rem;
+    margin-block: .5rem;
+    border-block-start: 1px solid var(--line);
+  }
+
+  #grant-timeline-list > li {
+    padding: .35rem .25rem;
+    border-block-end: 1px solid var(--line);
+  }
+
+  #grant-timeline-list time {
+    display: block;
+  }
+
+  #grant-timeline-dialog .dialog-actions {
+    flex-wrap: wrap;
+    padding: .8rem 1.25rem;
+  }
+
+  #grant-timeline-dialog .control,
+  [data-grant-timeline] {
+    min-block-size: var(--touch-target);
+    min-inline-size: var(--touch-target);
+    white-space: normal;
+  }
+
+  #grant-timeline-chart {
+    display: none;
+    margin-block-start: .8rem;
+  }
+
+  @container grant-history (min-width: 33rem) {
+    #grant-timeline-chart { display: block; }
+    #grant-timeline-list time {
+      display: inline-block;
+      min-inline-size: 12rem;
+      margin-inline-end: .5rem;
+    }
+  }
+
+  .grant-axis-grid {
+    display: grid;
+    grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+  }
+
+  .grant-axis-label {
+    display: grid;
+    align-items: center;
+    padding: .5rem .65rem;
+    border-inline-end: 1px solid var(--line);
+    background: var(--bg-subtle);
+  }
+
+  .grant-axis-ticks {
+    display: flex;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .grant-axis-ticks span {
+    inline-size: var(--width);
+    padding: .45rem .35rem;
+    border-inline-start: 1px solid var(--line);
+  }
+
+  .grant-axis-track,
+  strong.grant-axis-label {
+    border-block-start: 1px solid var(--line);
+  }
+
+  .grant-axis-track {
+    position: relative;
+    min-block-size: 2.7rem;
+  }
+
+  .grant-axis-rule {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: var(--left);
+    border-inline-start: 1px solid var(--line);
+  }
+
+  .grant-axis-span,
+  .grant-axis-write {
+    position: absolute;
+    inset-inline-start: var(--left);
+    color: var(--tone-info-ink);
+  }
+
+  .grant-axis-span {
+    container-type: inline-size;
+    inset-block: .55rem;
+    inline-size: var(--width);
+    border: 1px solid var(--blue);
+    border-inline-end-width: 3px;
+    border-radius: var(--radius-xs);
+    background: var(--tone-info-bg);
+  }
+
+  .grant-axis-span.open,
+  .grant-axis-sample.open {
+    border-style: dashed;
+  }
+
+  .grant-axis-span.clipped-start { border-inline-start-style: dotted; }
+  .grant-axis-span.clipped-end { border-inline-end-style: dotted; }
+  .grant-axis-span.instant {
+    border: 0;
+    border-inline-start: 2px solid var(--blue);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .grant-axis-span.unknown { border-inline-start-style: dashed; }
+  .grant-axis-span b { display: none; }
+
+  @container (min-width: 6rem) {
+    .grant-axis-span b {
+      display: block;
+      padding-inline: .35rem;
+      font-size: var(--text-xs);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+  }
+
+  .grant-axis-write {
+    inset-block-start: 50%;
+    transform: translate(-50%, -50%);
+  }
+
+  .grant-axis-write i {
+    display: block;
+    inline-size: .72rem;
+    block-size: .72rem;
+    transform: rotate(45deg);
+    border: 2px solid currentColor;
+    background: var(--bg-surface);
+  }
+
+  .grant-axis-write b {
+    position: absolute;
+    inset-block-start: 50%;
+    inset-inline-start: calc(100% + .3rem);
+    transform: translateY(-50%);
+    font-size: var(--text-xs);
+  }
+
+  .grant-axis-write.near-end b {
+    inset-inline-start: auto;
+    inset-inline-end: calc(100% + .3rem);
+  }
+
+  .grant-axis-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .2rem 1rem;
+    margin-block-start: .55rem;
+    color: var(--muted);
+    font-size: var(--text-xs);
+  }
+
+  .grant-axis-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+  }
+
+  .grant-axis-sample {
+    inline-size: .9rem;
+    flex: none;
+    block-size: .55rem;
+    border: 1px solid var(--blue);
+    background: var(--tone-info-bg);
+  }
+
+  .grant-axis-sample.closed { border-inline-end-width: 3px; }
+  .grant-axis-sample.unknown {
+    inline-size: .14rem;
+    border: 0;
+    border-inline-start: 2px dashed var(--blue);
+    background: transparent;
+  }
+  .grant-axis-sample.clipped { border-inline-start-style: dotted; }
 
   #grant-dialog form {
     padding: 0;
@@ -2076,6 +2316,12 @@
 
   #people-page td {
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  #people-page :is(th,td .control) {
+    max-inline-size: 100%;
+    white-space: normal;
     overflow-wrap: anywhere;
   }
 
@@ -4346,6 +4592,15 @@
 @layer utilities {
   @media (forced-colors: active) {
     .grant-records > li { border-block-end-color: CanvasText; }
+    :is(.grant-axis-grid, .grant-axis-label, .grant-axis-ticks span, .grant-axis-track, .grant-axis-rule,
+        .grant-axis-span, .grant-axis-write i, .grant-axis-sample, #grant-timeline-list, #grant-timeline-list > li) {
+      border-color: CanvasText;
+    }
+    #grant-timeline-dialog :is(.control, li):focus-visible,
+    [data-grant-timeline]:focus-visible {
+      outline: 3px solid CanvasText;
+      outline-offset: 3px;
+    }
   }
 
   .mono, .value {

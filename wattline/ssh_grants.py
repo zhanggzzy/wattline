@@ -686,27 +686,32 @@ class GrantStore:
             WHERE resource_kind='compute' AND entry_kind='person'
                 AND person_id=? AND resource_key IN ({params})
         ), events AS (
-            SELECT started_at AS at, 1 AS kind, id FROM spans WHERE start_known=1 AND started_at IS NOT NULL
+            SELECT started_at AS at, 1 AS kind, id, started_at AS span_start, ended_at AS span_end
+                FROM spans WHERE start_known=1 AND started_at IS NOT NULL
             UNION ALL
-            SELECT j.finished_at, 2, j.id FROM ssh_grant_jobs j
+            SELECT j.finished_at, 2, j.id, NULL, NULL FROM ssh_grant_jobs j
                 JOIN ssh_grant_slots s ON s.id=j.slot JOIN ssh_grant_sources p USING(generation)
                 WHERE s.person=? AND p.identity IN ({params}) AND {WRITTEN_EVIDENCE}
             UNION ALL
-            SELECT ended_at, 3, id FROM spans WHERE ended_at IS NOT NULL
+            SELECT ended_at, 3, id, CASE WHEN start_known=1 THEN started_at END, ended_at
+                FROM spans WHERE ended_at IS NOT NULL
         )"""
         args = (person,*identities,person,*identities)
         with self.transaction(read=True) as db:
-            oldest, latest, used = db.execute(events + """
-                SELECT min(at),max(at),max(kind=2) FROM events""", args).fetchone()
+            oldest, latest, used, undated_open = db.execute(events + """
+                SELECT min(at),max(at),max(kind=2),EXISTS (
+                    SELECT 1 FROM spans WHERE ended_at IS NULL AND (start_known=0 OR started_at IS NULL)
+                ) FROM events""", args).fetchone()
             if not used:
                 raise GrantError('usage_missing', 404)
             window = ' WHERE (at, kind, id) < (?, ?, ?)' if before is not None else ''
-            rows = db.execute(events + ' SELECT at,kind,id FROM events' + window +
+            rows = db.execute(events + ' SELECT at,kind,id,span_start,span_end FROM events' + window +
                               ' ORDER BY at DESC,kind DESC,id DESC LIMIT ?', (*args,*(before or ()),limit+1)).fetchall()
-        return {'events':[{'at':at,'type':('assigned','delivered','released')[kind-1]}
-                          for at,kind,_ in rows[:limit]],
-                'oldest_at':oldest, 'latest_at':latest,
-                'next_before':':'.join(map(str,rows[limit-1])) if len(rows)>limit else None}
+        return {'events':[{'at':at,'type':('assigned','delivered','released')[kind-1],
+                           **({'span':{'id':str(id),'start':start,'end':end}} if kind != 2 else {})}
+                          for at,kind,id,start,end in rows[:limit]],
+                'oldest_at':oldest, 'latest_at':latest, 'undated_open':bool(undated_open),
+                'next_before':':'.join(map(str,rows[limit-1][:3])) if len(rows)>limit else None}
 
     def summary(self):
         with self.transaction(read=True) as db:

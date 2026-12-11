@@ -10,4 +10,4 @@
 ## 3. Verification and handoff
 
 - [x] 3.1 Run full tests, i18n, strict validation, four browser suites and applicable isolated regressions. Record evidence and prepare a local commit and bundle.
-- [ ] 3.2 Independent AN-416 review and subsequent integration by the coordinator.
+- [x] 3.2 Independent AN-416 review and subsequent local integration by the coordinator. See [review and closeout](review-closeout.md).

@@ -165,3 +165,15 @@ Both usage lists SHALL show the most recent evidenced Wattline key delivery and 
 - **WHEN** an assignment start was not recorded, or a known release cannot be linked by stable machine and person IDs
 - **THEN** the system does not invent a time or match by display name
 - **AND** releasing a person cannot itself create a delivery or revocation event
+
+#### Scenario: A chart and exact list represent the same pair history
+- **WHEN** either usage list opens the shared read-only timeline in a wide container
+- **THEN** both entries show the same chronological scale with separately labeled assignment spans and actual delivery points
+- **AND** a release closes its originating span at the recorded time while reassignment starts another span
+- **AND** the presentation distinguishes open, overlapping, clipped and unknown-start intervals without inventing dated events
+- **AND** exact time and event type remain available without pointer hover.
+
+#### Scenario: The chart cannot fit or history is still loading
+- **WHEN** a narrow container or increased text size prevents a readable chart, or the user requests older retained events
+- **THEN** the same exact dated event list remains usable with the keyboard and provides a way to load older records
+- **AND** the view distinguishes loading, no returned events, failure and records not yet loaded.

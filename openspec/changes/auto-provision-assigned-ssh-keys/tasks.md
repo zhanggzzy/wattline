@@ -7,6 +7,8 @@
 
 - [x] 2.1 Connect the real save actions and key editors and document the new workflow. Verify both editors, both saves, history, failure messaging and absence of preview in Chromium.
 
+- [x] 2.2 Show latest delivery and release and add the shared read-only timeline. Verify two assignments, one release and one delivery from both views, stable IDs, pagination and unknown historical dates.
+
 ## 3. Delivery
 
 - [x] 3.1 Run the complete regression and strict checks and the isolated single-key OpenSSH fixture. Record evidence and prepare the local candidate.

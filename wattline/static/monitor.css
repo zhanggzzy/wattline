@@ -1539,7 +1539,7 @@
     box-shadow: var(--shadow-lg);
   }
 
-  #grant-dialog, #grant-confirm-dialog {
+  #grant-dialog, #grant-confirm-dialog, #grant-timeline-dialog {
     padding: 1rem;
     overflow-wrap: anywhere;
   }

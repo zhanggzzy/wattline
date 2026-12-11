@@ -192,7 +192,7 @@ def exercise(browser, screenshots=None):
                 assert len(api.get(f'/api/ssh-grants/history?person={bob}').json()['slots']) == 3
                 page.locator('#rail-links [data-workspace-people]').click()
                 page.locator(f'#people-page [data-grant-person="{bob}"]').first.click()
-                expect(dialog.locator('#grant-used-section li')).to_have_text('Synthetic Linux')
+                expect(dialog.locator('#grant-used-section .grant-usage-name')).to_have_text('Synthetic Linux')
                 if screenshots:
                     page.set_viewport_size({'width':1440,'height':900})
                     page.screenshot(path=screenshots/'AN-415-person-detail.png', animations='disabled')
@@ -230,7 +230,8 @@ def exercise_managed(browser, screenshots=None):
         node = Machine(id='fixture',name='Synthetic managed Linux',mode='ssh',ssh_alias=host,
                        ssh_user='fixture',ssh_auth_mode='managed',expected_host_id='a'*32)
         config = Config(data_dir=Path(temporary),machines=(node,))
-        monitor = Monitor(config)
+        clock = [1_800_000_000_000]
+        monitor = Monitor(config,clock=lambda:clock[0])
         monitor.start_sampler = lambda _node: None
         monitor.history.prepare()
         with monitor.history.connect() as db:
@@ -277,10 +278,71 @@ def exercise_managed(browser, screenshots=None):
                 expect(page.locator('#machine-dialog [data-grant-save-status]')).to_contain_text('Written (1)')
                 assert len(checks) == 2 and checks[0]['verify_endpoint']
                 assert not page.locator('#grant-confirm-dialog').is_visible()
+                machine_usage = '/api/ssh-grants/usage?source=fixture'
+                person_usage = f'/api/ssh-grants/usage?person={alice}'
+                first, = api.get(machine_usage).raise_for_status().json()['pairs']
+                assert first['last_delivered_at'] == clock[0] and first['last_released_at'] is None
+
+                clock[0] += 60_000
+                released_at = clock[0]
+                page.locator('#machine-dialog [data-edit-assignees]').click()
+                page.locator('#assignee-options input[aria-label=Alice]').uncheck()
+                page.locator('#assignee-save').click()
+                expect(page.locator('#assignee-dialog')).to_be_hidden()
+                clock[0] += 60_000
+                page.locator('#machine-dialog [data-edit-assignees]').click()
+                page.locator('#assignee-options input[aria-label=Alice]').check()
+                page.locator('#assignee-save').click()
+                expect(page.locator('#machine-dialog [data-grant-save-status]')).to_contain_text('not resent')
+                assert len(checks) == 2
+                left, = api.get(person_usage).raise_for_status().json()['pairs']
+                right, = api.get(machine_usage).raise_for_status().json()['pairs']
+                assert left == right and left['last_delivered_at'] == first['last_delivered_at']
+                assert left['last_released_at'] == released_at
+
+                query = f"/api/ssh-grants/usage/timeline?machine={left['machine_key']}&person={alice}&limit=2"
+                partial = api.get(query).raise_for_status().json()
+                older = api.get(query+'&before='+partial['next_before']).raise_for_status().json()
+                assert [row['type'] for row in partial['events']+older['events']] == [
+                    'assigned','released','delivered','assigned']
+                assert older['next_before'] is None
+
+                page.locator('#machine-cancel').click()
+                page.locator('#locale-select').select_option('zh-CN')
+                page.locator('[data-grant-machine="fixture"]').click()
+                usage = dialog.locator('#grant-used-section li')
+                expect(usage).to_contain_text('最近下发')
+                expect(usage).to_contain_text('最近释放')
+                machine_times = usage.locator('time').evaluate_all("els => els.map(el => el.dateTime)")
+                expect(usage.locator('time')).to_have_count(2)
+                button = usage.locator('[data-grant-timeline]')
+                button.click()
+                timeline = page.locator('#grant-timeline-dialog')
+                expect(timeline).to_contain_text('释放分配不会撤销 SSH 公钥')
+                expect(timeline.locator('#grant-timeline-range')).to_contain_text('已记录日期范围')
+                entries = timeline.locator('#grant-timeline-list li')
+                expect(entries).to_have_count(4)
+                assert entries.evaluate_all('els => els.map(el => el.dataset.eventType)') == [
+                    'assigned','released','delivered','assigned']
+                machine_events = entries.all_text_contents()
+                if screenshots:
+                    page.screenshot(path=screenshots/'AN-415-shared-timeline.png', animations='disabled')
+                page.keyboard.press('Escape')
+                expect(button).to_be_focused()
+                page.locator('#grant-close').click()
+                page.locator('#rail-links [data-workspace-people]').click()
+                page.locator(f'#people-page [data-grant-person="{alice}"]').first.click()
+                expect(usage.locator('time')).to_have_count(2)
+                assert usage.locator('time').evaluate_all("els => els.map(el => el.dateTime)") == machine_times
+                usage.locator('[data-grant-timeline]').click()
+                expect(entries).to_have_count(4)
+                assert entries.all_text_contents() == machine_events
+                page.set_viewport_size({'width':320,'height':850})
+                assert timeline.evaluate('el => el.scrollWidth <= el.clientWidth')
                 assert not errors, errors
             finally:
                 page.close()
-    print('PASS: managed panel has no extra step, ordinary save verifies pinned entry before dispatch')
+    print('PASS: managed first save and shared dated timeline from both sides, two assignments / one release / one delivery')
 
 
 if __name__ == '__main__':

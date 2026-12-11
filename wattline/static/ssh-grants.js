@@ -2,6 +2,9 @@
 
 (() => {
   const dialog = byId('grant-dialog'), body = byId('grant-body'), error = byId('grant-error');
+  const timelineDialog = byId('grant-timeline-dialog'), timelineList = byId('grant-timeline-list');
+  const timelineError = byId('grant-timeline-error'), timelineOlder = byId('grant-timeline-older');
+  let timeline;
   const confirmDialog = byId('grant-confirm-dialog'), submit = byId('grant-confirm-submit');
   const confirmError = byId('grant-confirm-error'), statusText = byId('grant-status');
   const options = {headers:{'Content-Type':'application/json'}};
@@ -115,14 +118,72 @@
   function usagePath(found) {
     return '/usage?'+(found.person ? 'person='+found.person.id : 'source='+encodeURIComponent(found.machine.id));
   }
+  function timeTag(at) {
+    return at === null ? '—' :
+      `<time class="mono" datetime="${h(new Date(at).toISOString())}">${h(i18n.date(at,{dateStyle:'short',timeStyle:'medium'}))}</time>`;
+  }
+
   function usedList(found, usage) {
     return `<section class="configuration-section" id="grant-used-section">
       <h3>${tr(found.person ? 'grant_used_machines' : 'grant_used_people')}</h3>
       <p>${tr('grant_usage_help')}</p>
-      ${usage.pairs.length ? '<ul>'+usage.pairs.map(pair =>
-        `<li class="grant-wrap">${h(found.person ? pair.machine_name : pair.person_name)}</li>`).join('')+'</ul>'
-        : '<p>'+tr('grant_no_history')+'</p>'}</section>`;
+      ${usage.pairs.length ? '<ul>'+usage.pairs.map(pair => {
+        const other = found.person ? pair.machine_name : pair.person_name;
+        return `<li>
+          <strong class="grant-wrap grant-usage-name">${h(other)}</strong>
+          <p>${tr('grant_last_delivery')} · ${timeTag(pair.last_delivered_at)}<br>
+            ${tr('grant_last_release')} · ${timeTag(pair.last_released_at)}</p>
+          <button type="button" class="control" data-grant-timeline="${h(pair.machine_key)}"
+            data-timeline-person="${h(pair.person_id)}" data-timeline-label="${h(pair.machine_name+' · '+pair.person_name)}"
+            aria-label="${tr('grant_timeline_for',{name:other})}">${tr('grant_timeline_view')}</button>
+        </li>`;
+      }).join('')+'</ul>' : '<p>'+tr('grant_no_history')+'</p>'}</section>`;
   }
+
+  async function loadTimeline() {
+    const found = timeline;
+    const params = new URLSearchParams({machine:found.machine,person:found.person});
+    if (found.before) params.set('before',found.before);
+    timelineOlder.disabled = true;
+    timelineError.hidden = true;
+    timelineList.setAttribute('aria-busy','true');
+    try {
+      const data = await request('/usage/timeline?'+params);
+      if (timeline !== found || !timelineDialog.open) return;
+      byId('grant-timeline-range').innerHTML = tr('grant_timeline_range') + ' · '
+        + timeTag(data.oldest_at) + ' – ' + timeTag(data.latest_at);
+      timelineList.insertAdjacentHTML('beforeend',data.events.map(event =>
+        `<li data-event-type="${h(event.type)}">${tr('grant_timeline_event_'+event.type)} · ${timeTag(event.at)}</li>`).join(''));
+      found.before = data.next_before;
+      if (!found.before && document.activeElement === timelineOlder) timelineList.focus();
+      timelineOlder.hidden = !found.before;
+    } catch (err) {
+      if (timeline === found && timelineDialog.open) showError(timelineError,err);
+    } finally {
+      if (timeline === found) {
+        timelineOlder.disabled = false;
+        timelineList.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  function openTimeline(selected) {
+    timeline = {machine:selected.dataset.grantTimeline,person:selected.dataset.timelinePerson};
+    timelineList.replaceChildren();
+    byId('grant-timeline-range').textContent = '';
+    byId('grant-timeline-pair').textContent = selected.dataset.timelineLabel;
+    timelineOlder.hidden = true;
+    timelineDialog.showModal();
+    byId('grant-timeline-title').focus();
+    void loadTimeline();
+  }
+
+  timelineOlder.addEventListener('click', () => void loadTimeline());
+  byId('grant-timeline-close').addEventListener('click', () => timelineDialog.close());
+  timelineDialog.addEventListener('close', () => {
+    if (!timelineDialog.open) timeline = null;
+  });
+
   async function load() {
     const found = context;
     const version = ++generation;
@@ -152,7 +213,8 @@
     timer = setTimeout(async () => {
       if (!dialog.open || version!==generation) return;
       const section = byId('grant-records-section');
-      if (confirmDialog.open || section.contains(document.activeElement)) {
+      if (confirmDialog.open || timelineDialog.open || section.contains(document.activeElement)
+          || byId('grant-used-section')?.contains(document.activeElement)) {
         scheduleHistory(found,version);
         return;
       }
@@ -160,7 +222,8 @@
         const [data, usage] = await Promise.all([request(collectionPath(found)),
           found.person || found.machine ? request(usagePath(found)) : null]);
         if (!dialog.open || version!==generation) return;
-        if (!section.contains(document.activeElement) && !confirmDialog.open) {
+        if (!section.contains(document.activeElement) && !confirmDialog.open && !timelineDialog.open
+            && !byId('grant-used-section')?.contains(document.activeElement)) {
           section.outerHTML = historyRows(data);
           if (usage) byId('grant-used-section').outerHTML = usedList(found, usage);
           found.data = data;
@@ -218,6 +281,10 @@
     const selected = event.target.closest('button');
     if (!selected) return;
     const data = selected.dataset;
+    if ('grantTimeline' in data) {
+      openTimeline(selected);
+      return;
+    }
     if ('grantRefresh' in data || 'grantOlder' in data) {
       context.before = Number(data.grantOlder) || undefined;
       await load();

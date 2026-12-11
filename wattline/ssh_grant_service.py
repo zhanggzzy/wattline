@@ -181,7 +181,8 @@ class SSHGrants:
 
     def usage_projection(self):
         monitor = self.monitor
-        return {node.history_key:(primary,monitor.aliases.get(nodes[0].history_key) or monitor.default_name(nodes[0]))
+        return {node.history_key:(primary,monitor.aliases.get(nodes[0].history_key) or monitor.default_name(nodes[0]),
+                                  nodes[0].history_key)
                 for primary,nodes in monitor.machine_roster().items() for node in nodes}
 
     def assignment_callback(self, sources, trusted):

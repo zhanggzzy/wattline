@@ -145,7 +145,16 @@ See [OpenSSH client configuration](https://man.openbsd.org/ssh_config.5#DESCRIPT
 read the same durable writes. Each person and machine pair is listed once, even
 if multiple keys were written or the assignment was removed. The lists exclude
 pending and failed attempts, uncertain-only results, and manual-only access.
-They are not a live access list. Use the more detailed standalone ledger after
+They are not a live access list. Each pair shows the latest evidenced delivery
+and latest recorded assignment release. Reassigning does not reset the release
+date, and releasing does not revoke SSH keys. Choose **View timeline** from
+either side for the same read-only history of assignments, deliveries and
+releases. The timeline shows the range of retained events and can load earlier
+pages. Unknown dates are not filled in. For legacy resend receipts without
+evidence of a distinct write, only the first evidenced delivery of the slot
+is dated.
+
+Use the more detailed standalone ledger after
 the original machine and person have both been deleted. To confirm
 removal, work on the recorded host identity, account and fingerprint, and
 verify **both** platform and operator sources. If a prior delivery is uncertain,

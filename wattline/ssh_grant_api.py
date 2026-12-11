@@ -93,10 +93,19 @@ def install_grant_api(app, service, same_origin_json, grant_access):
             raise GrantError('invalid_grant_request',422)
         projection = grants.usage_projection()
         if source is not None:
-            identities = tuple(identity for identity,(primary,_) in projection.items() if primary == source)
+            identities = tuple(identity for identity,(primary,_,_) in projection.items() if primary == source)
         else:
             identities = None
         return {'pairs':await call(service.write, store.usage, projection, dict(service.people), person, identities)}
+
+    @app.get('/api/ssh-grants/usage/timeline')
+    async def usage_timeline(machine: int = Query(ge=1,le=2**53-1),
+                             person: int = Query(ge=1,le=2**53-1),
+                             before: str | None = Query(None,pattern=r'^[0-9]{1,18}:[123]:[0-9]{1,18}$'),
+                             limit: int = Query(50,ge=1,le=100)):
+        cursor = tuple(map(int,before.split(':'))) if before else None
+        return await call(service.write, store.projected_usage_timeline,machine,grants.usage_projection(),
+                          person,cursor,limit)
 
     @app.get('/api/ssh-grants/requests/{request_id}')
     async def request_status(request_id: str = Path(pattern=r'^[A-Za-z0-9_-]{22}$')):

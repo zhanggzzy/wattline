@@ -20,6 +20,14 @@ KEY_PREFIX = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20'
 RESIDUE = ('written', 'external', 'possible')
 MAX_SQLITE_INT = (1 << 63) - 1
 
+# Old explicit resends could acknowledge the same installed marker repeatedly.
+# Keep the first evidenced date per old slot, not later indistinguishable receipts.
+WRITTEN_EVIDENCE = """j.state='written' AND j.finished_at IS NOT NULL AND (
+    json_type(j.authorization,'$.assignment_span') IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM ssh_grant_jobs older
+        WHERE older.slot=j.slot AND older.id<j.id AND older.state='written'
+          AND older.finished_at IS NOT NULL))"""
+
 
 class GrantError(Exception):
     def __init__(self, code, status=409):
@@ -628,17 +636,77 @@ class GrantStore:
         if identities is not None:
             where.append('p.identity IN ('+','.join('?' for _ in identities)+')')
             args.extend(identities)
-        sql = """SELECT p.identity, s.source, s.machine_name, s.person, s.person_name
+        sql = """SELECT p.identity, p.generation, s.machine_name, s.person, s.person_name, max(j.finished_at) AS written_at
             FROM ssh_grant_slots s JOIN ssh_grant_sources p USING(generation)
-            WHERE EXISTS (SELECT 1 FROM ssh_grant_jobs j WHERE j.slot=s.id AND j.state='written')"""
+            JOIN ssh_grant_jobs j ON j.slot=s.id WHERE """ + WRITTEN_EVIDENCE
         if where:
             sql += ' AND ' + ' AND '.join(where)
-        return local_rows(db, sql+' ORDER BY s.id DESC',args)
+        return local_rows(db, sql+' GROUP BY s.id ORDER BY s.id DESC',args)
 
     def usage(self, projection, people, person=None, identities=None):
         with self.transaction(read=True) as db:
             rows = self.written_pairs(db,person,identities)
-        return list(usage_pairs(rows, projection, people).values())
+            pairs = usage_pairs(rows, projection, people)
+            if not pairs:
+                return []
+            where = ["resource_kind='compute'", "entry_kind='person'", "ended_at IS NOT NULL"]
+            args = []
+            if person is not None:
+                where.append('person_id=?')
+                args.append(person)
+            if identities is not None:
+                where.append('resource_key IN ('+','.join('?' for _ in identities)+')')
+                args.extend(identities)
+            for resource, person_id, ended in db.execute(
+                'SELECT resource_key,person_id,max(ended_at) FROM resource_assignment_spans WHERE '
+                + ' AND '.join(where) + ' GROUP BY resource_key,person_id', args
+            ):
+                current = projection.get(resource)
+                pair = pairs.get((current[2] if current else resource, person_id))
+                if pair is not None and (pair['last_released_at'] is None or ended > pair['last_released_at']):
+                    pair['last_released_at'] = ended
+        return list(pairs.values())
+
+    def projected_usage_timeline(self, generation, projection, person, before, limit):
+        # Use a grant generation as the public handle rather than exposing the host's machine ID.
+        with self.transaction(read=True) as db:
+            row = db.execute('SELECT identity FROM ssh_grant_sources WHERE generation=?',(generation,)).fetchone()
+        if row is None:
+            raise GrantError('usage_missing',404)
+        identity = row[0]
+        primary_key = projection.get(identity,(None,None,identity))[2]
+        identities = tuple(key for key,(_,_,primary) in projection.items() if primary == primary_key)
+        return self.usage_timeline(identities or (identity,),person,before,limit)
+
+    def usage_timeline(self, identities, person, before, limit):
+        """Serve the same bounded event stream from either detail view."""
+        params = ','.join('?' for _ in identities)
+        events = f"""WITH spans AS (
+            SELECT id, started_at, start_known, ended_at FROM resource_assignment_spans
+            WHERE resource_kind='compute' AND entry_kind='person'
+                AND person_id=? AND resource_key IN ({params})
+        ), events AS (
+            SELECT started_at AS at, 1 AS kind, id FROM spans WHERE start_known=1 AND started_at IS NOT NULL
+            UNION ALL
+            SELECT j.finished_at, 2, j.id FROM ssh_grant_jobs j
+                JOIN ssh_grant_slots s ON s.id=j.slot JOIN ssh_grant_sources p USING(generation)
+                WHERE s.person=? AND p.identity IN ({params}) AND {WRITTEN_EVIDENCE}
+            UNION ALL
+            SELECT ended_at, 3, id FROM spans WHERE ended_at IS NOT NULL
+        )"""
+        args = (person,*identities,person,*identities)
+        with self.transaction(read=True) as db:
+            oldest, latest, used = db.execute(events + """
+                SELECT min(at),max(at),max(kind=2) FROM events""", args).fetchone()
+            if not used:
+                raise GrantError('usage_missing', 404)
+            window = ' WHERE (at, kind, id) < (?, ?, ?)' if before is not None else ''
+            rows = db.execute(events + ' SELECT at,kind,id FROM events' + window +
+                              ' ORDER BY at DESC,kind DESC,id DESC LIMIT ?', (*args,*(before or ()),limit+1)).fetchall()
+        return {'events':[{'at':at,'type':('assigned','delivered','released')[kind-1]}
+                          for at,kind,_ in rows[:limit]],
+                'oldest_at':oldest, 'latest_at':latest,
+                'next_before':':'.join(map(str,rows[limit-1])) if len(rows)>limit else None}
 
     def summary(self):
         with self.transaction(read=True) as db:
@@ -656,10 +724,11 @@ def usage_pairs(rows, projection, people):
     pairs = {}
     for row in rows:
         identity, person = row['identity'], row['person']
-        id, name = projection.get(identity,(None,row['machine_name']))
-        # A historical registration must not be attributed to a new machine
-        # that happens to reuse its display name or public source ID.
-        key = (('current',id) if id is not None else ('historical',identity),person)
-        pairs.setdefault(key, {'machine_id':id, 'machine_name':name,
-                              'person_id':person, 'person_name':people.get(person,row['person_name'])})
+        id, name, stable_id = projection.get(identity,(None,row['machine_name'],identity))
+        # Project live merged sources to one machine while keeping durable source identity for history.
+        key = (stable_id,person)
+        pair = pairs.setdefault(key, {'machine_id':id, 'machine_key':row['generation'], 'machine_name':name,
+                            'person_id':person, 'person_name':people.get(person,row['person_name']),
+                            'last_delivered_at':row['written_at'], 'last_released_at':None})
+        pair['last_delivered_at'] = max(pair['last_delivered_at'],row['written_at'])
     return pairs

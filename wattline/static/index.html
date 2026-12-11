@@ -192,6 +192,18 @@
     <button id="grant-close" type="button" class="control" data-i18n="grant_close">关闭</button>
   </div>
 </dialog>
+<dialog class="machine-dialog" id="grant-timeline-dialog" aria-labelledby="grant-timeline-title">
+  <h2 id="grant-timeline-title" tabindex="-1" data-i18n="grant_timeline_title">人机时间线</h2>
+  <p id="grant-timeline-pair" class="grant-wrap"></p>
+  <p id="grant-timeline-range"></p>
+  <p data-i18n="grant_timeline_help">仅列出已记录的事件，最新在前。释放分配不会撤销 SSH 公钥。</p>
+  <ol id="grant-timeline-list" tabindex="-1"></ol>
+  <p id="grant-timeline-error" class="form-error" role="alert" hidden></p>
+  <div class="dialog-actions">
+    <button class="control" id="grant-timeline-older" type="button" data-i18n="grant_timeline_older" hidden>查看更早记录</button>
+    <button class="control" id="grant-timeline-close" type="button" data-i18n="grant_close">关闭</button>
+  </div>
+</dialog>
 <dialog class="machine-dialog" id="grant-confirm-dialog" aria-labelledby="grant-confirm-title">
   <h2 id="grant-confirm-title" tabindex="-1"></h2>
   <div id="grant-confirm-body"></div>

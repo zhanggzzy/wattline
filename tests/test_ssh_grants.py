@@ -368,12 +368,14 @@ def test_readd_dedup_failure_retry_and_bilateral_usage(local):
     store.finish(store.begin()['job'],'written',True)
     store.finish(store.begin()['job'],'written')
     store.finish(store.begin()['job'],'external',True)
-    projection = {'id':('machine','Live name')}
+    projection = {'id':('machine','Live name','id')}
     pair, = store.usage(projection,{alice:'Alice'},person=alice)
-    assert pair == {'machine_id':'machine','machine_name':'Live name','person_id':alice,'person_name':'Alice'}
+    assert pair == {'machine_id':'machine','machine_key':store.context('machine')['generation'],'machine_name':'Live name',
+                    'person_id':alice,'person_name':'Alice','last_delivered_at':store.clock(),'last_released_at':None}
     assert store.usage(projection,{alice:'Alice'},identities=('id',)) == [pair]
     assert not store.usage(projection,{},person=bob)
     assert save(store,[]) is None
+    pair['last_released_at'] = store.clock()
     assert store.usage(projection,{},person=alice) == [pair]
     assert readd(store,[alice,bob])['already_handled'] == 3
     assert store.begin() is None
@@ -386,6 +388,68 @@ def test_readd_dedup_failure_retry_and_bilateral_usage(local):
     retry2 = readd(store,[alice])
     assert retry2['jobs'] != retry['jobs']
     store.finish(store.begin()['job'],'written')
+
+
+def test_usage_timeline_only_uses_recorded_dates_and_stable_pair_ids(local):
+    history,store,alice,bob,_,_,now = local
+    t0 = now[0]
+    store.sync_projection({'machine':('id',['machine',['machine'],True],True),
+                           'other':('id2',['other',['other'],True],True)})
+    store.set_target('other',target(n=8,host='other.invalid'))
+    projection = {'id':('machine','Same name','id'),'id2':('other','Same name','id2')}
+    selected = save(store,[alice])
+    now[0] += 1000
+    store.finish(store.begin()['job'],'written')
+    now[0] += 1000
+    save(store,[])
+    now[0] += 1000
+    assert save(store,[alice])['already_handled'] == 1
+    assert store.begin() is None and store.request_states(selected['request_id']) == {'written':1}
+    # Identical machine and renamed person labels cannot cross-associate stored occurrences.
+    save(store,[alice,bob],'other')
+    store.finish(store.begin()['job'],'written')
+    store.finish(store.begin()['job'],'external',True)
+    history.save_person(alice,'Alice renamed')
+    rows = {pair['machine_id']:pair for pair in store.usage(projection,{alice:'Alice renamed'},person=alice)}
+    assert rows['machine']['person_name'] == 'Alice renamed'
+    assert rows['machine']['last_delivered_at'] == t0+1000
+    assert rows['machine']['last_released_at'] == t0+2000
+    assert rows['other']['last_released_at'] is None
+    assert store.usage(projection,{alice:'Alice renamed'},identities=('id',)) == [rows['machine']]
+    page = store.usage_timeline(('id',),alice,None,2)
+    assert (page['oldest_at'],page['latest_at']) == (t0,t0+3000)
+    assert page['events'] == [{'at':t0+3000,'type':'assigned'},{'at':t0+2000,'type':'released'}]
+    older = store.usage_timeline(('id',),alice,tuple(map(int,page['next_before'].split(':'))),2)
+    assert older['events'] == [{'at':t0+1000,'type':'delivered'},{'at':t0,'type':'assigned'}]
+    assert older['next_before'] is None
+    with pytest.raises(GrantError) as ex:
+        store.usage_timeline(('id2',),bob,None,50)
+    unauthorized(ex,'usage_missing')
+
+    # A migrated baseline span can have an observed end without a known start.
+    with history.connect() as db:
+        db.execute("""UPDATE resource_assignment_spans SET started_at=NULL,start_known=0,observed_baseline_at=?
+                      WHERE resource_key='id' AND person_id=? AND ended_at IS NOT NULL""", (t0,alice))
+    timeline = store.usage_timeline(('id',),alice,None,50)
+    assert [item['type'] for item in timeline['events']] == ['assigned','released','delivered']
+    assert timeline['oldest_at'] == t0+1000
+
+
+def test_old_idempotent_receipt_is_not_a_second_dated_write(local):
+    history,store,alice,_,_,_,now = local
+    t0 = now[0]
+    save(store,[alice])
+    store.finish(store.begin()['job'],'written')
+    with history.connect() as db:
+        db.execute("UPDATE ssh_grant_jobs SET authorization=?",(json.dumps({'assignment_revision':1}),))
+        # Simulate two otherwise indistinguishable receipts from the pre-v19 resend API.
+        db.execute("""INSERT INTO ssh_grant_jobs(slot,request_id,key_id,public_key,authorization,state,queued_at,finished_at)
+                      SELECT slot,request_id,key_id,public_key,authorization,state,?,? FROM ssh_grant_jobs""",
+                   (t0+1000,t0+2000))
+    pair, = store.usage({}, {}, person=alice)
+    assert pair['last_delivered_at'] == t0
+    timeline = store.usage_timeline(('id',),alice,None,50)
+    assert [item for item in timeline['events'] if item['type']=='delivered'] == [{'type':'delivered','at':t0}]
 
 
 def test_rebind_preserves_history_and_external_removal_releases_deleted_owner(local):

@@ -6,4 +6,4 @@
 ## 2. Verification and handoff
 
 - [x] 2.1 Run the full tests, four browser suites, isolated OpenSSH and strict validation, then record baseline/candidate evidence and hand off the local change.
-- [ ] 2.2 Independent reviewer verifies the candidate before coordination syncs and archives the change.
+- [x] 2.2 Independent reviewer verifies the candidate before coordination syncs and archives the change. See [review and closeout](review-closeout.md).

@@ -22,7 +22,7 @@ People SHALL support multiple ordinary single-line OpenSSH public keys recognize
 - **THEN** the request fails until ownership can be released after all relevant endpoints are confirmed removed
 
 #### Scenario: Edit keys in both views
-- **WHEN** a trusted operator opens the people list or person detail
+- **WHEN** a user admitted by the configured site boundary opens the people list or person detail
 - **THEN** either page can open the person's multi-key editor
 - **AND** registration or disabling does not send or revoke keys on any target
 
@@ -41,7 +41,7 @@ Only a current primary Linux SSH compute source with positive host-scope observa
 - **THEN** the assignment is saved with an explicit provisioning failure without a person-key write
 
 #### Scenario: Save target details
-- **WHEN** a trusted operator saves the endpoint and independently obtained host public key
+- **WHEN** a user admitted by the configured site boundary saves the endpoint and independently obtained host public key
 - **THEN** Wattline checks the pinned host and restricted entry before recording the binding
 - **AND** the form and API require no verification flag and the check does not write a person key
 
@@ -100,20 +100,6 @@ Eligible bound machine details SHALL offer copyable strict OpenSSH command and c
 - **WHEN** copying connection details for a bound target
 - **THEN** the template uses validated host, port and user fields and follows OpenSSH host formatting
 
-### Requirement: Default provisioning on trusted instances
-
-Provisioning SHALL have no instance or per-target feature switch. Management writes SHALL require the existing Host, Origin and JSON boundary and trusted local or authenticated entry. Dispatch SHALL require an eligible pinned target and restricted entry.
-
-#### Scenario: Ordinary saves and untrusted entry
-- **WHEN** an unauthenticated network client saves a permissible ordinary assignment
-- **THEN** the assignment can be saved without inspecting, binding or writing remotely, or queuing a dispatch
-- **AND** the caller is told that eligible personnel keys were not sent
-
-#### Scenario: First preview with managed SSH trust
-- **WHEN** a trusted operator adds a person with a key to an eligible managed source with no recorded binding and matching established host trust
-- **THEN** the dispatch checks the restricted entry without sending the person's key
-- **AND** sends the person key only if pinned verification succeeds and the recorded assignment and target are still valid
-
 ### Requirement: One platform authorization on a dual-function Linux target
 
 When a target provides both functions, a single restricted authorization of the same Wattline SSH key SHALL support collection and assignment-triggered grants to the fixed non-root account. The target SHALL accept only fixed probe and grant operations for that authorization, without arbitrary commands or forwarding. People SHALL use their own private keys for login.
@@ -130,7 +116,7 @@ When a target provides both functions, a single restricted authorization of the 
 
 ### Requirement: Provision on saved assignment additions
 
-A trusted save from machine detail or the canvas SHALL persist assignment changes and dispatch intent atomically and perform SSH outside the transaction. Only enabled keys of actual additions to a compute machine SHALL be selected. Pending and unsuccessful delivery SHALL be distinguished from confirmed writes and SHALL NOT undo a committed assignment.
+An accepted save from machine detail or the canvas SHALL persist assignment changes and dispatch intent atomically and perform SSH outside the transaction. Only enabled keys of actual additions to a compute machine SHALL be selected. Pending and unsuccessful delivery SHALL be distinguished from confirmed writes and SHALL NOT undo a committed assignment.
 
 #### Scenario: No additions
 - **WHEN** a user edits a draft, loads a page, saves an unchanged roster, edits a key, removes an assignee or upgrades existing state
@@ -177,3 +163,21 @@ Both usage lists SHALL show the most recent evidenced Wattline key delivery and 
 - **WHEN** a narrow container or increased text size prevents a readable chart, or the user requests older retained events
 - **THEN** the same exact dated event list remains usable with the keyboard and provides a way to load older records
 - **AND** the view distinguishes loading, no returned events, failure and records not yet loaded.
+
+### Requirement: Default provisioning within the site access boundary
+
+Provisioning SHALL have no instance or per-target feature switch. Site-admitted clients SHALL have the same edit rights for SSH management as for other operations. The configured site admission and existing Host, Origin and JSON constraints SHALL still apply. Dispatch SHALL require an eligible pinned target and restricted entry.
+
+#### Scenario: Direct HTTP on the existing site entry
+- **WHEN** a non-loopback client admitted by the site's direct HTTP boundary sends a valid same-origin JSON write
+- **THEN** the client can edit person keys and target settings and can trigger normal delivery by saving an actual assignment addition from machine detail or the allocation canvas
+- **AND** no secondary role, authentication, HTTPS requirement or entry switch is applied
+
+#### Scenario: Site boundary rejects the write
+- **WHEN** the request fails existing authority, browser origin, JSON, or configured whole-site authentication checks
+- **THEN** no key, target or assignment mutation or dispatch is performed
+
+#### Scenario: First assignment with managed SSH trust
+- **WHEN** an admitted client adds a person with a key to an eligible managed source with no recorded binding and matching established host trust
+- **THEN** the dispatch checks the restricted entry without sending the person's key
+- **AND** sends the person key only if pinned verification succeeds and the recorded assignment and target are still valid

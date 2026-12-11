@@ -21,38 +21,33 @@ People SHALL support multiple ordinary single-line OpenSSH public keys recognize
 - **WHEN** another person registers a fingerprint after the original owner disabled it or was deleted while any related authority remains unresolved
 - **THEN** the request fails until ownership can be released after all relevant endpoints are confirmed removed
 
+#### Scenario: Edit keys in both views
+- **WHEN** a trusted operator opens the people list or person detail
+- **THEN** either page can open the person's multi-key editor
+- **AND** registration or disabling does not send or revoke keys on any target
+
 ### Requirement: Explicit host-source target binding
 
 Only a current primary Linux SSH compute source with positive host-scope observations SHALL qualify. A binding SHALL pin its endpoint, non-privileged account and host public key to a durable registration generation. The server SHALL verify the pinned restricted entry with the shared key without sending any person key. The client SHALL NOT assert verification.
 
 #### Scenario: Projection or endpoint changes
 - **WHEN** source membership, primary source, host eligibility or binding changes
-- **THEN** old previews and queued attempts cannot write, even if the previous values return
+- **THEN** old queued attempts cannot write, even if the previous values return
 - **AND** no binding is migrated to a new primary or registration; ordinary metric refreshes cause no invalidation
 - **AND** conflicting active endpoints or multiple effective bindings block writes; replacing an endpoint retains the old slot
 
 #### Scenario: Unverified or unsupported target
 - **WHEN** a source is ineligible, lacks trusted target information, or the restricted helper cannot prove access with exactly one shared platform authorization in its checked files
-- **THEN** verification or grant preview is denied without a person-key write
+- **THEN** the assignment is saved with an explicit provisioning failure without a person-key write
 
 #### Scenario: Save target details
 - **WHEN** a trusted operator saves the endpoint and independently obtained host public key
 - **THEN** Wattline checks the pinned host and restricted entry before recording the binding
 - **AND** the form and API require no verification flag and the check does not write a person key
 
-### Requirement: Atomic exact preview and confirmation
-
-A short-lived single-use server preview SHALL fix the action, proposed assignment, current assignment revision, projection and binding revisions, candidate key-set revisions and exact keys. Confirmation SHALL accept only the preview ID and transact validation, optional assignment, consumption and enqueue together.
-
-#### Scenario: Newly assigned and previously assigned people
-- **WHEN** A is already assigned and B is added through save and provision
-- **THEN** only B's enabled keys are previewed; A uses separate explicit provisioning without changing assignment
-- **WHEN** any relevant state changes, including changes that revert to previous values, or confirmation is repeated or expired
-- **THEN** the server returns 409 without editing assignments or creating tasks
-
 ### Requirement: Durable sending boundary and per-attempt evidence
 
-The worker SHALL atomically revalidate eligibility, then persist sending and increment the slot version before SSH. Enqueue SHALL also increment the version. The worker SHALL never replace confirmed keys or automatically retry a possibly sent attempt.
+The worker SHALL atomically revalidate eligibility, then persist sending and increment the slot version before SSH. Enqueue SHALL also increment the version. The worker SHALL never substitute keys selected during assignment or automatically retry a possibly sent attempt.
 
 #### Scenario: Cancellation and uncertain remote writes
 - **WHEN** cancellation wins before sending
@@ -62,12 +57,18 @@ The worker SHALL atomically revalidate eligibility, then persist sending and inc
 - **AND** proven pre-write failures cannot hide earlier authorization
 - **AND** late responses settle only their own attempt and cannot override newer current state
 
+#### Scenario: Independent assignments
+- **WHEN** another person is subsequently added or a different person is removed
+- **THEN** a still-assigned person's queued key remains valid
+- **WHEN** a person is removed and re-added before a queued attempt sends
+- **THEN** the old assignment occurrence cannot authorize sending
+
 ### Requirement: Restricted Linux OpenSSH writes
 
 For grants and remote inspection Wattline SHALL use only the binding's pinned host key and the instance-managed platform identity. It SHALL ignore user SSH config, agents and password fallback. The fixed target account's forced command SHALL serialize writes, modify only the dedicated platform authorization file atomically, preserve other lines, and read back the granted key.
 
 #### Scenario: Deliver a recognized plain key
-- **WHEN** a confirmed ordinary public key is also recognized by the target OpenSSH implementation
+- **WHEN** an enabled ordinary public key is also recognized by the target OpenSSH implementation
 - **THEN** the helper accepts the same canonical key and uses the same fingerprint convention for the write and read-back
 - **AND** registration and provisioning do not modify the target's SSH authentication policy or enable RSA/SHA-1
 
@@ -101,22 +102,21 @@ Eligible bound machine details SHALL offer copyable strict OpenSSH command and c
 
 ### Requirement: Default provisioning on trusted instances
 
-Provisioning SHALL be available without an instance or target feature switch. Management writes SHALL require the existing Host, Origin and JSON boundary and a trusted local or authenticated management entry. Remote dispatch SHALL also require a verified eligible target, exact preview and explicit confirmation.
+Provisioning SHALL have no instance or per-target feature switch. Management writes SHALL require the existing Host, Origin and JSON boundary and trusted local or authenticated entry. Dispatch SHALL require an eligible pinned target and restricted entry.
 
 #### Scenario: Ordinary saves and untrusted entry
-- **WHEN** an operator makes ordinary assignment, canvas or enrollment changes
-- **THEN** the existing workflow continues without sending keys
-- **WHEN** an unauthenticated remote client uses the ordinary HTTP dashboard
-- **THEN** remote authorization management writes are denied
+- **WHEN** an unauthenticated network client saves a permissible ordinary assignment
+- **THEN** the assignment can be saved without inspecting, binding or writing remotely, or queuing a dispatch
+- **AND** the caller is told that eligible personnel keys were not sent
 
 #### Scenario: First preview with managed SSH trust
-- **WHEN** a trusted operator requests an explicit preview on an eligible machine with no binding and existing matching managed SSH host trust
-- **THEN** Wattline uses that endpoint and host pin to check the restricted entry and build the preview
-- **AND** the operator does not repeat setup or send a key before confirming the preview
+- **WHEN** a trusted operator adds a person with a key to an eligible managed source with no recorded binding and matching established host trust
+- **THEN** the dispatch checks the restricted entry without sending the person's key
+- **AND** sends the person key only if pinned verification succeeds and the recorded assignment and target are still valid
 
 ### Requirement: One platform authorization on a dual-function Linux target
 
-When a target provides both functions, a single restricted authorization of the same Wattline SSH key SHALL support collection and explicit grants to the fixed non-root account. The target SHALL accept only fixed probe and grant operations for that authorization, without arbitrary commands or forwarding. People SHALL use their own private keys for login.
+When a target provides both functions, a single restricted authorization of the same Wattline SSH key SHALL support collection and assignment-triggered grants to the fixed non-root account. The target SHALL accept only fixed probe and grant operations for that authorization, without arbitrary commands or forwarding. People SHALL use their own private keys for login.
 
 #### Scenario: Monitor, explicitly grant, and log in
 - **WHEN** the verified Linux target has one dual-function platform authorization and a pinned grant binding
@@ -127,3 +127,41 @@ When a target provides both functions, a single restricted authorization of the 
 - **WHEN** a target still has its existing collection-only layout
 - **THEN** collection still works and the target does not gain a Wattline grant route
 - **AND** the unsupported grant endpoint cannot be verified
+
+### Requirement: Provision on saved assignment additions
+
+A trusted save from machine detail or the canvas SHALL persist assignment changes and dispatch intent atomically and perform SSH outside the transaction. Only enabled keys of actual additions to a compute machine SHALL be selected. Pending and unsuccessful delivery SHALL be distinguished from confirmed writes and SHALL NOT undo a committed assignment.
+
+#### Scenario: No additions
+- **WHEN** a user edits a draft, loads a page, saves an unchanged roster, edits a key, removes an assignee or upgrades existing state
+- **THEN** no key is sent or revoked for that action
+
+#### Scenario: Repeat addition and failure
+- **WHEN** a person is added again
+- **THEN** pending or already evidenced entries for the same target, account and fingerprint do not get a duplicate dispatch
+- **AND** a proven pre-write failure can be retried by a later actual addition, while uncertain attempts remain available for read-only inspection and are not automatically resent
+- **AND** a failure or ineligible target is visible without rolling back the assignment
+
+### Requirement: Evidence-backed usage lists
+
+People and machine views SHALL derive their historical counterpart lists from the same durable records of evidenced Wattline writes, grouped by person and machine. These lists SHALL NOT claim current access or include purely external, pending, failed or uncertain-only entries.
+
+#### Scenario: History survives assignment removal
+- **WHEN** a person had multiple keys written by Wattline and is later unassigned
+- **THEN** the person and machine remain listed once on each other's history
+- **AND** neither page presents that as current authorization
+
+### Requirement: Bilateral assignment and delivery timeline
+
+Both usage lists SHALL show the most recent evidenced Wattline key delivery and the most recent recorded assignment release for each pair. The release SHALL come from a matching assignment span end and SHALL be unknown when no such end is recorded.
+
+#### Scenario: Release and reassign
+- **WHEN** a person is assigned, receives a key, is released and is then assigned again without a new key write
+- **THEN** both views show the first delivery and the previous release
+- **AND** the shared timeline shows the two assignments, one delivery and one release as different event types
+- **AND** the timeline identifies the recorded date range, allows viewing older retained events, and states that releasing an assignment does not revoke SSH access
+
+#### Scenario: Historical dates are unavailable
+- **WHEN** an assignment start was not recorded, or a known release cannot be linked by stable machine and person IDs
+- **THEN** the system does not invent a time or match by display name
+- **AND** releasing a person cannot itself create a delivery or revocation event

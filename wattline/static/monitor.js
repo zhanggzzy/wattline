@@ -931,6 +931,7 @@ function hostPage(host, device) {
     ${deviceGroupLinks(host)}</div>
     <div class="title-actions"><span class="time">${t('last_valid_sample')} ${field('host-time')}</span>
     <button type="button" class="control" data-configure-machine ${configUnavailable() ? 'disabled' : ''}>${t('configure')}</button></div></section>
+    ${!device ? `<p class="message" data-grant-save-status="machine" data-grant-machine-id="${escape(host.id)}" role="status" hidden></p>` : ''}
     ${!device && state.snapshot.ssh_grants ? `<section class="panel">
       <div class="panel-head"><h2>${t('grant_machine')}</h2><small>${t('grant_person_count',{count:host.ssh_grant_people_count ?? 0})}</small>
         <button type="button" class="control" data-grant-machine="${escape(host.id)}">${t('grant_manage')}</button></div>
@@ -1115,6 +1116,7 @@ function overviewPowerFromSamples(sampled) {
 }
 
 function paint() {
+  window.WattlineGrants?.paintSaveStatus(document.querySelector('#content [data-grant-save-status="machine"]'));
   const hosts = nodes();
   const host = hosts.find(node => node.id === state.machine);
   const sync = byId('sync-state');
@@ -1706,6 +1708,9 @@ function isLinuxGpu(host, kind = host?.configured_hardware_kind ?? '', gpu = hos
 }
 
 function updateMachineConfiguration(host) {
+  const grantStatus = machineDialog.querySelector('[data-grant-save-status]');
+  grantStatus.dataset.grantMachineId = host?.id ?? '';
+  window.WattlineGrants?.paintSaveStatus(grantStatus);
   const policy = host?.idle_memory_configuration;
   const sampled = host?.sample_idle_memory_configuration;
   const section = byId('machine-sampled-configuration');
@@ -2106,10 +2111,6 @@ registrationOptions.addEventListener('change',event => {
 
 function updateAssigneeCount() {
   assigneeOptions.hidden = assigneeSearch.disabled = assigneeClear.hidden = assigneeShared.checked;
-  const chosen = (state.snapshot.machines ?? []).find(host => host.id === assigneeForm.dataset.machine);
-  byId('assignee-grant').hidden = !state.snapshot.ssh_grants?.can_manage || assigneeShared.checked
-    || chosen?.mode !== 'ssh' || windowsHost(chosen) || !assigneeSelection.size;
-  byId('assignee-grant').disabled = assigneeSave.disabled;
   assigneeCount.textContent = t('selected_people_count', {count:assigneeShared.checked ? 0 : assigneeSelection.size});
 }
 
@@ -2123,6 +2124,7 @@ function renderAssigneeOptions() {
 function openAssigneeDialog(host) {
   assigneeForm.dataset.machine = host.id;
   byId('assignee-machine').textContent = host.name;
+  byId('assignee-ssh-help').hidden = host.mode !== 'ssh' || windowsHost(host);
   assigneeError.hidden = true;
   assigneeSearch.value = '';
   assigneeShared.checked = host.assignment_mode === 'shared';
@@ -2157,7 +2159,7 @@ assigneeForm.addEventListener('submit', async event => {
   if (assigneeSave.disabled) return;
   const id = assigneeForm.dataset.machine;
   assigneeSave.disabled = assigneeCancel.disabled = assigneeOptions.disabled = assigneeClear.disabled = assigneeManage.disabled = true;
-  assigneeSearch.disabled = assigneeShared.disabled = byId('assignee-grant').disabled = true;
+  assigneeSearch.disabled = assigneeShared.disabled = true;
   setButtonLabel(assigneeSave, 'saving');
   assigneeError.hidden = true;
   try {
@@ -2171,6 +2173,7 @@ assigneeForm.addEventListener('submit', async event => {
     const source = sourceForId(host,id);
     if (source) Object.assign(source,values);
     if (host?.id === id) Object.assign(host,values);
+    window.WattlineGrants.reportSave('machine',[saved.ssh_provisioning],id);
     assigneeDialog.close();
   } catch (error) {
     showPeopleError(assigneeError,error.name === 'TimeoutError' ? new Error(t('assignment_timeout')) : error);
@@ -2189,7 +2192,7 @@ function renderPeopleList() {
   byId('people-empty').textContent = t(query ? 'no_matching_people' : 'no_people');
   peopleList.innerHTML = people.map(person =>
     `<li><span>${escape(person.name)}${state.snapshot.ssh_grants ? `<br><small>${t('grant_machine_count',{count:person.ssh_grant_machine_count ?? 0})}</small>` : ''}</span><div class="people-actions">
-      ${state.snapshot.ssh_grants ? `<button type="button" class="control" data-grant-person="${person.id}">${t('grant_manage')}</button>` : ''}
+      ${state.snapshot.ssh_grants ? `<button type="button" class="control" data-grant-keys="${person.id}">${t(state.snapshot.ssh_grants.can_manage ? 'grant_edit_keys' : 'grant_keys')}</button>` : ''}
       <button type="button" class="control" data-rename-person="${person.id}" aria-label="${escape(t('rename_person_named',{name:person.name}))}">${t('rename_person')}</button>
       <button type="button" class="control danger-control" data-remove-person="${person.id}" aria-label="${escape(t('remove_person_named',{name:person.name}))}">${t('remove_person')}</button>
     </div></li>`).join('');

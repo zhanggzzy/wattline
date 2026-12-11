@@ -1,4 +1,4 @@
-"""Transactional authorization for explicit person SSH grants."""
+"""Transactional authorization for person SSH grants."""
 import base64
 import binascii
 from contextlib import contextmanager
@@ -9,19 +9,15 @@ import re
 import secrets
 import sqlite3
 
-from typing import Annotated
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
-
-from .assignment_history import apply_resource_assignees, assignment_state
+from .assignment_history import assignment_state
 from .groups import compute_key
 from .managed_ssh import HostKey
 from .ssh_public_key import clean
 
 KEY_PREFIX = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20'
-ACTIVE = ('queued', 'sending')
 RESIDUE = ('written', 'external', 'possible')
-PREVIEW_TTL = 120_000
 MAX_SQLITE_INT = (1 << 63) - 1
 
 
@@ -96,24 +92,6 @@ class TargetInput(Input):
         return host, self.port, self.account, key, pin.fingerprint
 
 
-class PreviewInput(Input):
-    action: str = Field(pattern=r'^(assign|resend)$')
-    person_ids: list[Annotated[int, Field(strict=True, ge=1, le=MAX_SQLITE_INT)]] = Field(max_length=128)
-    shared: StrictBool = False
-
-    @model_validator(mode='after')
-    def valid(self):
-        if len(set(self.person_ids)) != len(self.person_ids):
-            raise ValueError('invalid_people')
-        if self.shared or (self.action == 'resend' and not self.person_ids):
-            raise ValueError('invalid_people')
-        return self
-
-
-class ConfirmInput(Input):
-    preview_id: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
-
-
 class ReconcileInput(Input):
     version: int = Field(strict=True, ge=0, le=MAX_SQLITE_INT)
     removed: StrictBool = False
@@ -142,11 +120,15 @@ def delete_keys(db, person):
 
 
 def local_rows(db, sql, args=()):
-    return [dict(row) for row in db.execute(sql, args)]
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    return [dict(row) for row in cursor.execute(sql, args)]
 
 
 def one(db, sql, args=()):
-    row = db.execute(sql, args).fetchone()
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    row = cursor.execute(sql, args).fetchone()
     return dict(row) if row else None
 
 
@@ -259,13 +241,16 @@ class GrantStore:
         target = self.target_for(db, row['generation'])
         if not target or not target['verified'] or target['suspended']:
             raise GrantError('target_verification_required')
-        members = json.loads(row['projection'])[1]
-        marks = ','.join('?' for _ in members)
-        count = db.execute(f"""SELECT count(*) FROM ssh_grant_targets t JOIN ssh_grant_sources s USING(generation)
-                     WHERE t.verified=1 AND s.retired=0 AND s.source IN ({marks})""", members).fetchone()[0]
-        if count != 1:
+        if self.binding_count(db, row) != 1:
             raise GrantError('target_ambiguous')
         return row, target
+
+    @staticmethod
+    def binding_count(db, row):
+        members = json.loads(row['projection'])[1]
+        marks = ','.join('?' for _ in members)
+        return db.execute(f"""SELECT count(*) FROM ssh_grant_targets t JOIN ssh_grant_sources s USING(generation)
+                     WHERE t.verified=1 AND s.retired=0 AND s.source IN ({marks})""", members).fetchone()[0]
 
     def keys(self, person):
         with self.transaction(read=True) as db:
@@ -340,101 +325,132 @@ class GrantStore:
     def endpoint(target):
         return {key:target[key] for key in ('host','port','account','host_key','host_fp')}
 
-    def current_preview(self, db, source, action, people):
-        row, target = self.binding(db, source)
-        identity = row['identity']
-        previous = assignment_state(db, identity)['person_ids']
-        if action == 'resend' and not set(people) <= set(previous):
-            raise GrantError('not_assigned')
-        selected = set(people) - set(previous) if action == 'assign' else people
+    @staticmethod
+    def assignment_span(db, identity, person):
+        return db.execute("""SELECT id FROM resource_assignment_spans WHERE
+            resource_kind='compute' AND resource_key=? AND person_id=? AND ended_at IS NULL""",
+            (identity, person)).fetchone()
+
+    def assignment_saved(self, db, source, identity, old_people, people, machine_name,
+                         trusted, managed_endpoint=None):
+        """Called inside the transaction that saved the assignment."""
+        selected = set(people) - set(old_people)
+        if not selected:
+            return None
         versions, keys = self.candidates(db, selected)
-        if action == 'assign':
-            # Include new assignees without keys, and validate the entire proposed roster.
-            self.candidates(db, people)
-        return {'source':source, 'action':action, 'people':sorted(people), 'shared':False,
-                'authorization':self.authorization(row,target), 'target':self.endpoint(target),
-                'assignment_revision':self.assignment_revision(db, identity), 'versions':versions, 'keys':keys}
+        if not keys:
+            return None
+        result = {'source':source, 'jobs':[], 'problems':[], 'already_handled':0}
 
-    def check_remote_slot(self, db, state, key):
-        t, gen = state['target'], state['authorization']['generation']
-        remote = (t['account'],key['fingerprint'],t['host_fp'],t['host'],t['port'])
-        if db.execute("""SELECT 1 FROM ssh_grant_slots s JOIN ssh_grant_jobs j ON j.slot=s.id
-                         WHERE s.account=? AND s.fingerprint=? AND (s.host_fp=? OR (s.host=? AND s.port=?))
-                         AND j.state IN ('queued','sending') LIMIT 1""", remote).fetchone():
-            raise GrantError('grant_in_flight')
-        if db.execute("""SELECT 1 FROM ssh_grant_slots WHERE account=? AND fingerprint=?
-                         AND (host_fp=? OR (host=? AND port=?))
-                         AND NOT (generation=? AND host_fp=? AND host=? AND port=? AND person=?)
-                         AND (status IN ('written','possible','external') OR uncertain=1 OR external=1)
-                         LIMIT 1""", (*remote,gen,t['host_fp'],t['host'],t['port'],key['person'])).fetchone():
-            raise GrantError('prior_target_requires_review')
+        def problem(code):
+            if code not in result['problems']:
+                result['problems'].append(code)
 
-    def preview(self, source, action, people):
-        with self.transaction() as db:
-            state = self.current_preview(db, source, action, people)
-            for key in state['keys']:
-                self.check_remote_slot(db, state, key)
-            if not state['keys']:
-                raise GrantError('no_enabled_keys')
-            now, token = self.clock(), secrets.token_urlsafe(32)
-            db.execute('DELETE FROM ssh_grant_previews WHERE expires<=?', (now,))
-            db.execute('INSERT INTO ssh_grant_previews VALUES (?,?,?)', (token,now+PREVIEW_TTL,json.dumps(state)))
-            request = audit(db, now, 'preview_'+action, source)
-            return {'preview_id':token, 'request_id':request, 'expires_at':now+PREVIEW_TTL,
-                    'target':state['target'], 'person_ids':state['people'],
-                    'keys':[{k:v for k,v in key.items() if k != 'public_key'} for key in state['keys']]}
+        if not trusted:
+            problem('untrusted_management')
+            return result
+        now = self.clock()
+        request = audit(db, now, 'assignment_grants', source)
+        result['request_id'] = request
+        try:
+            row, target = self.binding(db, source)
+            auth, endpoint = self.authorization(row, target), self.endpoint(target)
+        except GrantError as error:
+            row = self.source(db, source)
+            if (error.code != 'target_verification_required' or managed_endpoint is None
+                    or self.target_for(db,row['generation']) is not None
+                    or self.binding_count(db,row) != 0):
+                code = 'target_ambiguous' if row and self.binding_count(db,row) > 1 else error.code
+                problem(code)
+                audit(db,now,code,source,request_id=request)
+                return result
+            auth = {'generation':row['generation'],'identity':row['identity'],
+                    'source_version':row['version'],'target_version':None}
+            endpoint = dict(zip(('host','port','account','host_key','host_fp'),managed_endpoint,strict=True))
+        if auth['identity'] != identity:
+            problem('target_ineligible')
+            audit(db,now,'target_ineligible',source,request_id=request)
+            return result
 
-    def confirm(self, token, machine_name):
-        with self.transaction() as db:
-            now = self.clock()
-            row = one(db, 'SELECT * FROM ssh_grant_previews WHERE id=? AND expires>?', (token,now))
-            if not row:
-                raise GrantError('preview_stale')
-            state = json.loads(row['state'])
-            source = state['source']
-            try:
-                current = self.current_preview(db, source, state['action'], state['people'])
-            except GrantError:
-                raise GrantError('preview_stale') from None
-            if current != state:
-                raise GrantError('preview_stale')
-            for key in state['keys']:
-                self.check_remote_slot(db, state, key)
-            auth, endpoint = state['authorization'], state['target']
-            identity = auth['identity']
-            request_id = audit(db, now, 'confirm_'+state['action'], source)
-            jobs = []
-            if state['action'] == 'assign':
-                apply_resource_assignees(db, compute_key(identity), state['people'], False, now, batch=request_id)
-            auth['assignment_revision'] = self.assignment_revision(db, identity)
-            versions = dict(state['versions'])
-            instance = db.execute('SELECT instance FROM ssh_grant_meta WHERE id=1').fetchone()[0]
-            for key in state['keys']:
-                person = key['person']
-                marker = f'wattline:{instance}:{person}:{key["id"]}'
-                person_name = db.execute('SELECT name FROM people WHERE id=?', (person,)).fetchone()[0]
-                gen, fp = auth['generation'], key['fingerprint']
-                host, port, pin, host_fp, account = (endpoint[k] for k in ('host','port','host_key','host_fp','account'))
-                db.execute("""INSERT INTO ssh_grant_slots(generation,source,machine_name,host,port,host_key,host_fp,
-                    account,fingerprint,person,person_name,marker,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                    ON CONFLICT(generation,host,port,host_fp,account,fingerprint,person) DO NOTHING""",
-                    (gen,source,machine_name.get(source, source),host,port,pin,host_fp,account,fp,person,person_name,marker,now))
-                slot = db.execute("""SELECT id FROM ssh_grant_slots WHERE generation=? AND host=? AND port=?
-                                  AND host_fp=? AND account=? AND fingerprint=? AND person=?""",
-                                  (gen,host,port,host_fp,account,fp,person)).fetchone()[0]
-                job = db.execute("""INSERT INTO ssh_grant_jobs(slot,request_id,key_id,public_key,authorization,state,queued_at)
-                                 VALUES (?,?,?,?,?,'queued',?)""",
-                                 (slot,request_id,key['id'],key['public_key'],json.dumps(dict(auth,key_version=versions[person])),now)).lastrowid
-                jobs.append(job)
-                db.execute("""UPDATE ssh_grant_slots SET current_job=?,version=version+1,updated_at=?,audit_id=?,evidence=NULL
-                             WHERE id=?""", (job,now,request_id,slot))
-                db.execute("""UPDATE ssh_grant_slots SET version=version+1,evidence=NULL
-                             WHERE id<>? AND host_fp=? AND account=? AND fingerprint=?""",
-                           (slot,host_fp,account,fp))
-                audit(db,now,'queued',source,fp,request_id)
-            db.execute('DELETE FROM ssh_grant_previews WHERE id=?', (token,))
-            return {'identity':identity, 'person_ids':state['people'], 'assignment_changed':state['action']=='assign',
-                    'request_id':request_id,'jobs':jobs}
+        versions = dict(versions)
+        instance = db.execute('SELECT instance FROM ssh_grant_meta WHERE id=1').fetchone()[0]
+        for key in keys:
+            person, fp = key['person'], key['fingerprint']
+            span = self.assignment_span(db, identity, person)
+            if not span:  # A violated assignment invariant must roll back the whole save.
+                raise sqlite3.IntegrityError('missing assignment span')
+            matching = self.remote_slots(db, endpoint, fp)
+            gen = auth['generation']
+            host, port, pin, host_fp, account = (endpoint[k] for k in ('host','port','host_key','host_fp','account'))
+            duplicate, blocked = False, None
+            for other in matching:
+                same = (other['generation'],other['host'],other['port'],other['host_fp'],other['person']) == (
+                    gen,host,port,host_fp,person)
+                attempt = one(db, 'SELECT * FROM ssh_grant_jobs WHERE id=?', (other['current_job'],))
+                if attempt and attempt['state'] == 'queued' and not self.authorized_job(db,attempt,other):
+                    self.finish_in(db,attempt,'cancelled')
+                elif attempt and attempt['state'] in ('queued','sending'):
+                    blocked = 'grant_in_flight'
+                    break
+                if other['uncertain'] or other['status'] == 'possible':
+                    blocked = 'grant_uncertain'
+                    break
+                if other['status'] in ('written','external') or other['external']:
+                    if same:
+                        duplicate = True
+                    else:
+                        blocked = 'prior_target_requires_review'
+                        break
+            if blocked:
+                problem(blocked)
+                audit(db,now,blocked,source,fp,request)
+                continue
+            if duplicate:
+                result['already_handled'] += 1
+                continue
+            marker = f'wattline:{instance}:{person}:{key["id"]}'
+            name = db.execute('SELECT name FROM people WHERE id=?',(person,)).fetchone()[0]
+            db.execute("""INSERT INTO ssh_grant_slots(generation,source,machine_name,host,port,host_key,host_fp,
+                account,fingerprint,person,person_name,marker,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(generation,host,port,host_fp,account,fingerprint,person) DO NOTHING""",
+                (gen,source,machine_name,host,port,pin,host_fp,account,fp,person,name,marker,now))
+            slot = db.execute("""SELECT id FROM ssh_grant_slots WHERE generation=? AND host=? AND port=?
+                AND host_fp=? AND account=? AND fingerprint=? AND person=?""",
+                (gen,host,port,host_fp,account,fp,person)).fetchone()[0]
+            version = dict(auth, assignment_span=span[0], key_version=versions[person])
+            job = db.execute("""INSERT INTO ssh_grant_jobs(slot,request_id,key_id,public_key,authorization,state,queued_at)
+                VALUES (?,?,?,?,?,'queued',?)""",
+                (slot,request,key['id'],key['public_key'],json.dumps(version),now)).lastrowid
+            result['jobs'].append(job)
+            db.execute("""UPDATE ssh_grant_slots SET current_job=?,version=version+1,updated_at=?,audit_id=?,evidence=NULL
+                WHERE id=?""", (job,now,request,slot))
+            db.execute("""UPDATE ssh_grant_slots SET version=version+1,evidence=NULL
+                WHERE id<>? AND host_fp=? AND account=? AND fingerprint=?""", (slot,host_fp,account,fp))
+            audit(db,now,'queued',source,fp,request)
+        return result
+
+    @staticmethod
+    def remote_slots(db, endpoint, fingerprint):
+        return local_rows(db, """SELECT * FROM ssh_grant_slots WHERE account=? AND fingerprint=?
+            AND (host_fp=? OR (host=? AND port=?))""",
+            (endpoint['account'],fingerprint,endpoint['host_fp'],endpoint['host'],endpoint['port']))
+
+    def job_target(self, db, auth, slot):
+        source = self.source(db, slot['source'])
+        if not source or not source['eligible'] or (
+            source['generation'],source['identity'],source['version']
+        ) != (auth['generation'],auth['identity'],auth['source_version']):
+            raise GrantError('target_ineligible')
+        if auth['target_version'] is None and self.target_for(db,source['generation']) is None:
+            if self.binding_count(db,source):
+                raise GrantError('target_ambiguous')
+            return source, None
+        _, target = self.binding(db, slot['source'])
+        # First-use jobs can share the initial verified binding only. Never inherit a replacement.
+        expected = auth['target_version'] if auth['target_version'] is not None else 1
+        if expected != target['version'] or self.endpoint(target) != self.endpoint(slot):
+            raise GrantError('target_verification_required')
+        return source, target
 
     def finish_in(self, db, job, result, external=False):
         now = self.clock()
@@ -457,26 +473,35 @@ class GrantStore:
     def authorized_job(self, db, job, slot):
         auth = json.loads(job['authorization'])
         try:
-            source,target = self.binding(db,slot['source'])
-            versions,keys = self.candidates(db,[slot['person']])
-            current = self.authorization(source,target)
-            return (current == {k:auth[k] for k in current}
-                    and self.assignment_revision(db, source['identity']) == auth['assignment_revision']
-                    and slot['person'] in assignment_state(db,source['identity'])['person_ids']
-                    and versions[0][1] == auth['key_version']
+            source, _ = self.job_target(db, auth, slot)
+            identity = source['identity']
+            person = slot['person']
+            versions,keys = self.candidates(db,[person])
+            if 'assignment_span' in auth:
+                occurrence = self.assignment_span(db, identity, person)
+                assigned = bool(occurrence and occurrence[0] == auth['assignment_span'])
+            else:
+                assigned = (self.assignment_revision(db,identity) == auth['assignment_revision']
+                            and person in assignment_state(db,identity)['person_ids'])
+            return (assigned and versions[0][1] == auth['key_version']
                     and any(k['id']==job['key_id'] and k['public_key']==job['public_key']
                             and k['fingerprint']==slot['fingerprint'] for k in keys)
                     and slot['current_job']==job['id'])
         except GrantError:
             return False
 
-    def still_authorized(self, job_id):
+    def dispatch_check(self, job_id):
         with self.transaction(read=True) as db:
             job = one(db, "SELECT * FROM ssh_grant_jobs WHERE id=? AND state='sending'", (job_id,))
             if not job:
-                return False
+                return None
             slot = one(db, 'SELECT * FROM ssh_grant_slots WHERE id=?', (job['slot'],))
-            return self.authorized_job(db,job,slot)
+            if not self.authorized_job(db,job,slot):
+                return None
+            auth = json.loads(job['authorization'])
+            _, target = self.job_target(db, auth, slot)
+            return {'source':slot['source'], 'managed':auth['target_version'] is None, 'verify_epoch':(auth['generation'],auth['source_version'],None)
+                    if target is None else None}
 
     def begin(self):
         with self.transaction() as db:
@@ -495,7 +520,7 @@ class GrantStore:
                     'fingerprint':slot['fingerprint'],'marker':slot['marker']}
 
     def finish(self, job_id, result, external=False):
-        if result not in ('written','external','possible','failed'):
+        if result not in ('written','external','possible','failed','cancelled'):
             raise ValueError('invalid_grant_result')
         with self.transaction() as db:
             job = one(db, "SELECT * FROM ssh_grant_jobs WHERE id=? AND state='sending'", (job_id,))
@@ -592,13 +617,49 @@ class GrantStore:
                 (slot,before,before))
             return {'attempts':rows[:50], 'next_before':rows[49]['id'] if len(rows)>50 else None}
 
+    @staticmethod
+    def written_pairs(db, person=None, identities=None):
+        if identities == ():
+            return []
+        where, args = [], []
+        if person is not None:
+            where.append('s.person=?')
+            args.append(person)
+        if identities is not None:
+            where.append('p.identity IN ('+','.join('?' for _ in identities)+')')
+            args.extend(identities)
+        sql = """SELECT p.identity, s.source, s.machine_name, s.person, s.person_name
+            FROM ssh_grant_slots s JOIN ssh_grant_sources p USING(generation)
+            WHERE EXISTS (SELECT 1 FROM ssh_grant_jobs j WHERE j.slot=s.id AND j.state='written')"""
+        if where:
+            sql += ' AND ' + ' AND '.join(where)
+        return local_rows(db, sql+' ORDER BY s.id DESC',args)
+
+    def usage(self, projection, people, person=None, identities=None):
+        with self.transaction(read=True) as db:
+            rows = self.written_pairs(db,person,identities)
+        return list(usage_pairs(rows, projection, people).values())
+
     def summary(self):
         with self.transaction(read=True) as db:
-            people, sources = {}, {}
-            for source, generation, person in db.execute("""SELECT source,generation,person FROM ssh_grant_slots s
-                WHERE status IN ('written','external','possible') OR uncertain=1 OR external=1
-                OR EXISTS(SELECT 1 FROM ssh_grant_jobs j WHERE j.slot=s.id AND j.state='sending')"""):
-                people.setdefault(person,set()).add((source,generation))
-                sources.setdefault(source,set()).add(person)
+            rows = self.written_pairs(db)
             has_history = db.execute('SELECT 1 FROM ssh_grant_slots LIMIT 1').fetchone() is not None
-            return {person:len(machines) for person,machines in people.items()},sources,has_history
+            return rows,has_history
+
+    def request_states(self, request_id):
+        with self.transaction(read=True) as db:
+            return dict(db.execute("SELECT state,count(*) FROM ssh_grant_jobs WHERE request_id=? GROUP BY state",
+                                   (request_id,)))
+
+
+def usage_pairs(rows, projection, people):
+    pairs = {}
+    for row in rows:
+        identity, person = row['identity'], row['person']
+        id, name = projection.get(identity,(None,row['machine_name']))
+        # A historical registration must not be attributed to a new machine
+        # that happens to reuse its display name or public source ID.
+        key = (('current',id) if id is not None else ('historical',identity),person)
+        pairs.setdefault(key, {'machine_id':id, 'machine_name':name,
+                              'person_id':person, 'person_name':people.get(person,row['person_name'])})
+    return pairs

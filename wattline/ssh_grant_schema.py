@@ -1,4 +1,6 @@
 """Durable SSH grant state, independent of removable inventory and people."""
+GRANT_REQUEST_INDEX = "CREATE INDEX ssh_grant_job_request ON ssh_grant_jobs(request_id)"
+
 GRANT_SCHEMA = (
     """CREATE TABLE ssh_grant_meta (id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT NOT NULL)""",
     "INSERT INTO ssh_grant_meta VALUES (1, lower(hex(randomblob(16))))",
@@ -20,8 +22,6 @@ GRANT_SCHEMA = (
         public_key TEXT NOT NULL, note TEXT NOT NULL, enabled_at INTEGER NOT NULL, disabled_at INTEGER,
         UNIQUE(person,fingerprint))""",
     """CREATE TABLE ssh_grant_owners (fingerprint TEXT PRIMARY KEY, person INTEGER NOT NULL)""",
-    """CREATE TABLE ssh_grant_previews (
-        id TEXT PRIMARY KEY, expires INTEGER NOT NULL, state TEXT NOT NULL)""",
     """CREATE TABLE ssh_grant_slots (
         id INTEGER PRIMARY KEY, generation INTEGER NOT NULL REFERENCES ssh_grant_sources(generation),
         source TEXT NOT NULL, machine_name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,
@@ -41,6 +41,7 @@ GRANT_SCHEMA = (
         sending_at INTEGER, finished_at INTEGER)""",
     """CREATE INDEX ssh_grant_job_state ON ssh_grant_jobs(state,id)""",
     """CREATE INDEX ssh_grant_job_slot ON ssh_grant_jobs(slot,id)""",
+    GRANT_REQUEST_INDEX,
     """CREATE TABLE ssh_grant_audit (
         id INTEGER PRIMARY KEY, at INTEGER NOT NULL, request_id TEXT NOT NULL,
         action TEXT NOT NULL, resource TEXT, fingerprint TEXT)""",

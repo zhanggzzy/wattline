@@ -46,7 +46,9 @@ def exercise(browser, screenshots=None):
 
         monitor.ssh_grants.ssh = mock_ssh
         with TestClient(create_app(config,monitor=monitor),base_url=ORIGIN,client=('127.0.0.1',50000)) as api:
-            alice,bob = [api.post('/api/people',json={'name':name}).json()['id'] for name in ('Alice','Bob')]
+            alice,bob,carol = [api.post('/api/people',json={'name':name}).json()['id']
+                               for name in ('Alice','Bob','Carol')]
+            api.post('/api/ssh-grants/keys/'+str(carol),json={'public_key':key(7)}).raise_for_status()
             api.post('/api/ssh-grants/keys/'+str(alice),json={'public_key':key(1)}).raise_for_status()
             api.put('/api/machines/fixture/assignees',json={'person_ids':[alice]}).raise_for_status()
             page, errors = open_api_page(browser,api,has_touch=True)
@@ -55,16 +57,29 @@ def exercise(browser, screenshots=None):
                 expect(page.locator('[data-grant-history]')).to_be_visible(timeout=7000)
                 page.locator('#rail-links [data-workspace-people]').click()
                 people_page = page.locator('#people-page')
-                person_action = people_page.locator(f'[data-grant-person="{bob}"]')
-                expect(person_action).to_contain_text('0')
-                person_action.click()
-                expect(page.locator('#grant-dialog')).to_contain_text('Bob')
+                dialog = page.locator('#grant-dialog')
+                person_action = people_page.locator(f'[data-grant-person="{bob}"]').first
+                people_page.locator(f'[data-grant-keys="{bob}"]').click()
+                expect(dialog).to_contain_text('编辑 SSH 公钥')
+                text = dialog.get_by_label('粘贴单行 SSH 公钥（.pub）')
+                text.fill(key(5))
+                dialog.locator('#grant-key-form button').click()
+                expect(dialog.locator('[data-grant-switch]')).to_have_count(1)
+                if screenshots:
+                    page.screenshot(path=screenshots/'AN-415-people-list-editor.png', animations='disabled')
                 page.locator('#grant-close').click()
-                expect(page.locator('#grant-dialog')).not_to_be_visible()
+                person_action.click()
+                expect(dialog).to_contain_text('Bob')
+                expect(dialog.locator('#grant-used-section')).to_contain_text('用过的机器')
+                text.fill(key(6))
+                dialog.locator('#grant-key-form button').click()
+                expect(dialog.locator('[data-grant-switch]')).to_have_count(2)
+                page.locator('#grant-close').click()
+                expect(dialog).not_to_be_visible()
                 page.locator('#rail-links [data-overview]').click()
                 page.locator('#overview-tab-machine').click()
                 page.locator('[data-people-directory]').click()
-                page.locator(f'[data-grant-person="{bob}"]').click()
+                page.locator(f'[data-grant-keys="{bob}"]').click()
                 dialog = page.locator('#grant-dialog')
                 expect(dialog).to_be_visible()
                 assert dialog.locator('input[type=file]').count() == 0
@@ -75,14 +90,19 @@ def exercise(browser, screenshots=None):
                 text.fill(rsa_public)
                 dialog.locator('[name=note]').fill('Synthetic laptop')
                 dialog.locator('#grant-key-form button').click()
-                expect(dialog.locator('[data-grant-switch]')).to_have_count(1)
+                expect(dialog.locator('[data-grant-switch]')).to_have_count(3)
                 page.set_viewport_size({'width':320,'height':850})
                 page.emulate_media(forced_colors='active',contrast='more',reduced_motion='reduce')
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth')
                 assert dialog.locator('#grant-key-form button').bounding_box()['height'] >= 44
+                page.evaluate("document.documentElement.style.fontSize = '200%'")
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth')
+                expect(dialog.locator('#grant-key-form button')).to_be_enabled()
+                page.evaluate("document.documentElement.style.fontSize = ''")
                 page.keyboard.press('Escape')
-                expect(page.locator(f'[data-grant-person="{bob}"]')).to_be_focused()
+                expect(page.locator(f'[data-grant-keys="{bob}"]')).to_be_focused()
                 page.locator('#people-close').click()
                 page.emulate_media(forced_colors='none',contrast='no-preference',reduced_motion='no-preference')
                 page.set_viewport_size({'width':1440,'height':900})
@@ -90,10 +110,15 @@ def exercise(browser, screenshots=None):
                 page.locator('.title-actions [data-configure-machine]').click()
                 page.locator('#machine-dialog [data-edit-assignees]').click()
                 page.locator('#assignee-options input[aria-label=Bob]').check()
-                # Unbound target does not prevent ordinary assignment and does not create a job.
-                page.locator('#assignee-grant').click()
-                expect(page.locator('#assignee-error')).to_contain_text('保存目标信息')
-                page.locator('#assignee-cancel').click()
+                # Unbound target does not prevent the real ordinary assignment save.
+                page.locator('#assignee-save').click()
+                expect(page.locator('#assignee-dialog')).to_be_hidden()
+                expect(page.locator('#machine-dialog [data-grant-save-status]')).to_contain_text('保存目标信息')
+                assert api.get('/api/ssh-grants/history').json()['slots'] == []
+                page.locator('#machine-dialog [data-edit-assignees]').click()
+                page.locator('#assignee-options input[aria-label=Bob]').uncheck()
+                page.locator('#assignee-save').click()
+                expect(page.locator('#assignee-dialog')).to_be_hidden()
                 page.locator('#machine-cancel').click()
                 page.locator('[data-grant-machine="fixture"]').click()
                 field = dialog.locator('#grant-target-form')
@@ -110,9 +135,6 @@ def exercise(browser, screenshots=None):
                 assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth')
                 assert field.locator('button[type=submit]').bounding_box()['height'] >= 44
                 page.set_viewport_size({'width':1440,'height':900})
-                if screenshots:
-                    dialog.locator('#grant-title').focus()
-                    page.screenshot(path=screenshots/'AN-411-target-details-zh.png', animations='disabled')
                 field.locator('button[type=submit]').click()
                 expect(dialog.locator('[data-grant-copy=config]')).to_have_count(1)
                 assert not api.get('/api/ssh-grants/history').json()['slots']
@@ -122,16 +144,20 @@ def exercise(browser, screenshots=None):
                 page.locator('.title-actions [data-configure-machine]').click()
                 page.locator('#machine-dialog [data-edit-assignees]').click()
                 page.locator('#assignee-options input[aria-label=Bob]').check()
-                page.locator('#assignee-grant').click()
-                expect(page.locator('#grant-confirm-body li')).to_have_count(1)
-                expect(page.locator('#grant-confirm-body li')).to_contain_text('Bob')
-                page.locator('#grant-confirm-cancel').click()
+                assert page.locator('#assignee-grant, #grant-resend').count() == 0
                 assert api.get('/api/ssh-grants/history').json()['slots'] == []
-                page.locator('#assignee-grant').click()
-                page.locator('#grant-confirm-submit').click()
+                page.locator('#assignee-save').click()
                 expect(page.locator('#assignee-dialog')).not_to_be_visible()
+                expect(page.locator('#machine-dialog [data-grant-save-status]')).to_contain_text('已写入 3 把')
+                assert not page.locator('#grant-confirm-dialog').is_visible()
+                if screenshots:
+                    page.screenshot(path=screenshots/'AN-415-machine-save.png', animations='disabled')
                 page.locator('#machine-cancel').click()
                 page.locator('[data-grant-machine="fixture"]').click()
+                used = dialog.locator('#grant-used-section')
+                expect(used.locator('li')).to_have_count(1)
+                expect(used.locator('li')).to_contain_text('Bob')
+                assert 'Alice' not in used.inner_text()
                 row = dialog.locator('.grant-records li').first
                 expect(row).to_contain_text('Bob')
                 expect(row).to_contain_text('已写入')
@@ -140,7 +166,40 @@ def exercise(browser, screenshots=None):
                 row.locator('[data-grant-removed]').click()
                 page.locator('#grant-confirm-submit').click()
                 expect(row).to_contain_text('已确认移除')
+                if screenshots:
+                    dialog.evaluate('el => { el.scrollTop = 0; }')
+                    page.screenshot(path=screenshots/'AN-415-machine-history.png', animations='disabled')
                 page.locator('#grant-close').click()
+                page.locator('#rail-links [data-workspace-allocate]').click()
+                page.set_viewport_size({'width':760,'height':900})
+                page.locator('#allocation-mobile [data-allocation-edit=fixture]').click()
+                editor = page.locator('#allocation-edit-dialog')
+                editor.locator(f'[name=person_ids][value="{carol}"]').check()
+                editor.locator('[type=submit]').click()
+                expect(editor).to_be_hidden()
+                assert not api.get(f'/api/ssh-grants/history?person={carol}').json()['slots']
+                with page.expect_response(lambda response: '/api/allocations/batch' in response.url) as saved:
+                    page.locator('#allocation-save').click()
+                assert saved.value.status == 200
+                expect(page.locator('[data-grant-save-status=canvas]')).to_contain_text('已写入 1 把')
+                if screenshots:
+                    page.screenshot(path=screenshots/'AN-415-canvas-save.png', animations='disabled')
+                page.locator('#allocation-mobile [data-allocation-edit=fixture]').click()
+                editor.locator(f'[name=person_ids][value="{bob}"]').uncheck()
+                editor.locator('[type=submit]').click()
+                page.locator('#allocation-save').click()
+                expect(page.locator('#allocation-save')).to_be_disabled()
+                assert len(api.get(f'/api/ssh-grants/history?person={bob}').json()['slots']) == 3
+                page.locator('#rail-links [data-workspace-people]').click()
+                page.locator(f'#people-page [data-grant-person="{bob}"]').first.click()
+                expect(dialog.locator('#grant-used-section li')).to_have_text('Synthetic Linux')
+                if screenshots:
+                    page.set_viewport_size({'width':1440,'height':900})
+                    page.screenshot(path=screenshots/'AN-415-person-detail.png', animations='disabled')
+                page.locator('#grant-close').click()
+                page.locator('#rail-links [data-overview]').click()
+                page.locator('#overview-tab-machine').click()
+                page.locator('#host-rows [data-host="fixture"]').first.click()
                 page.locator('#locale-select').select_option('en')
                 page.set_viewport_size({'width':320,'height':850})
                 page.locator('[data-grant-machine="fixture"]').click()
@@ -152,7 +211,7 @@ def exercise(browser, screenshots=None):
                 page.locator('#breadcrumb [data-overview]').click()
                 page.locator('#overview-tab-machine').click()
                 page.locator('[data-people-directory]').click()
-                page.locator(f'[data-grant-person="{bob}"]').click()
+                page.locator(f'[data-grant-keys="{bob}"]').click()
                 dialog.get_by_label('Paste a single-line SSH public key (.pub)').fill('bad key')
                 dialog.locator('#grant-key-form button').click()
                 expect(dialog.locator('#grant-error')).to_contain_text('plain public key supported by OpenSSH')
@@ -161,9 +220,8 @@ def exercise(browser, screenshots=None):
                 assert not errors, errors
             finally:
                 page.close()
-    print('PASS: RSA paste (no upload) and bilingual invalid-key feedback, target details without attestation, '
-          'cancel/confirm exact preview, real HTTP queue with mocked SSH, '
-          'manual reconciliation, bilateral history, connection template, narrow bilingual and forced-colors dialogs')
+    print('PASS: list and person-detail multi-key editing, both ordinary saves, draft and remove without dispatch, '
+          'usage counts and history, unbound failure visibility, manual reconciliation, bilingual/forced-colors/narrow dialogs')
 
 
 def exercise_managed(browser, screenshots=None):
@@ -183,16 +241,18 @@ def exercise_managed(browser, screenshots=None):
 
         async def mock_ssh(_monitor, target, **options):
             assert (target['host'], target['port'], target['account']) == (host,22,'fixture')
-            assert options.get('verify_endpoint') and 'key' not in options
             checks.append(options)
-            return {'state':'observed','platform':False,'external':True}
+            if options.get('verify_endpoint'):
+                assert 'key' not in options
+                return {'state':'observed','platform':False,'external':True}
+            assert options['key'] == key(1)
+            return {'state':'written','platform':True,'external':False}
 
         monitor.ssh_grants.ssh = mock_ssh
         with TestClient(create_app(config,monitor=monitor),base_url=ORIGIN,client=('127.0.0.1',50000)) as api:
             monitor.managed_ssh.remember(HostKey.parse(host,*key(3).split()))
             alice = api.post('/api/people',json={'name':'Alice'}).raise_for_status().json()['id']
             api.post(f'/api/ssh-grants/keys/{alice}',json={'public_key':key(1)}).raise_for_status()
-            api.put('/api/machines/fixture/assignees',json={'person_ids':[alice]}).raise_for_status()
             page, errors = open_api_page(browser,api,has_touch=True)
             try:
                 page.set_default_timeout(7000)
@@ -202,31 +262,25 @@ def exercise_managed(browser, screenshots=None):
                 page.locator('#host-rows [data-host="fixture"]').first.click()
                 page.locator('[data-grant-machine="fixture"]').click()
                 dialog = page.locator('#grant-dialog')
-                expect(dialog).to_contain_text('On the first preview')
-                form = dialog.locator('#grant-resend')
-                expect(form).to_be_visible()
-                assert dialog.locator('#grant-target-form, [role=switch], [aria-pressed], [name=verified]').count() == 0
+                expect(dialog).to_contain_text('On the first assignment')
+                assert dialog.locator('#grant-resend, #grant-target-form, [role=switch], [aria-pressed], [name=verified]').count() == 0
                 assert api.get('/api/ssh-grants/targets/fixture').json()['target'] is None and not checks
                 page.set_viewport_size({'width':320,'height':850})
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 assert dialog.evaluate('el => el.scrollWidth <= el.clientWidth')
-                assert form.get_by_role('button', name='Preview delivery').bounding_box()['height'] >= 44
                 page.set_viewport_size({'width':1440,'height':900})
-                form.get_by_label('Alice').check()
-                if screenshots:
-                    page.screenshot(path=screenshots/'AN-411-managed-first-use-en.png', animations='disabled')
-                form.get_by_role('button',name='Preview delivery').click()
-                expect(page.locator('#grant-confirm-body li')).to_contain_text('Alice')
-                assert len(checks) == 1 and not api.get('/api/ssh-grants/history').json()['slots']
-                if screenshots:
-                    page.screenshot(path=screenshots/'AN-411-explicit-preview-en.png', animations='disabled')
-                page.locator('#grant-confirm-cancel').click()
-                assert not api.get('/api/ssh-grants/history').json()['slots']
+                page.locator('#grant-close').click()
+                page.locator('.title-actions [data-configure-machine]').click()
+                page.locator('#machine-dialog [data-edit-assignees]').click()
+                page.locator('#assignee-options input[aria-label=Alice]').check()
+                page.locator('#assignee-save').click()
+                expect(page.locator('#machine-dialog [data-grant-save-status]')).to_contain_text('Written (1)')
+                assert len(checks) == 2 and checks[0]['verify_endpoint']
+                assert not page.locator('#grant-confirm-dialog').is_visible()
                 assert not errors, errors
             finally:
                 page.close()
-    print('PASS: managed SSH panel opens on a new binding, first explicit preview checks the pinned entry, '
-          'no setup form or switch, cancellation sends nothing')
+    print('PASS: managed panel has no extra step, ordinary save verifies pinned entry before dispatch')
 
 
 if __name__ == '__main__':

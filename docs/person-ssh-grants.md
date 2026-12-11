@@ -1,13 +1,8 @@
 # Person SSH grants
 
-Assignments and SSH authorizations are separate. Use **Save and provision keys**
-to preview the exact keys of newly added people. To provision keys for someone
-already assigned, use explicit provisioning from the machine's SSH access panel.
-Normal assignment saves, unassignment, canvas changes, and registration do not
-connect to the target for key provisioning. Provisioning failures do not undo an
-assignment that was saved in the confirmation transaction.
-
-In the people directory, paste one plain line from the person's OpenSSH
+From the people list, choose **Edit SSH keys**, or open the person's detail
+and add a key there. A person can register multiple keys. Paste one plain line
+at a time from that person's OpenSSH
 public-key file (.pub). There is no upload. The local OpenSSH parser determines
 which formats it can read, including RSA, Ed25519 and ECDSA when supported.
 Private keys, certificates, authorization options and multiple lines are not
@@ -15,6 +10,27 @@ accepted. Comments are not stored as key material. The target must recognize
 the same format and its existing sshd policy still decides whether login is
 allowed. An ssh-rsa public key can authenticate using RSA/SHA-2. Wattline does
 not enable RSA/SHA-1 or adjust server policy.
+
+## Assign and check delivery
+
+Save new assignees in machine detail, or submit the actual assignment change
+on the allocation canvas. From a trusted management entry, both actions queue
+only the newly added people's enabled keys. There is no separate delivery
+button, preview or confirmation. Drafts, ordinary reads, unchanged saves,
+existing assignments, key edits, and machine enrollment do not send keys.
+
+An assignment is saved even if the remote delivery fails or the machine is
+ineligible. The save status and SSH authorization ledger distinguish queued,
+written, already present, failed, cancelled and uncertain results. A later
+actual addition does not repeat an already processed fingerprint on the same
+target account. A known failed write can be retried on a later addition after
+fixing its cause. For an uncertain attempt, use **Read-only check** in the
+ledger and reconcile it with the original target before regranting. Wattline
+does not retry uncertain writes automatically.
+
+Unassigning only changes the roster. It does not remove a remote key. Pending
+work that is no longer authorized is cancelled before sending. A send already
+in progress can still complete.
 
 ## Instance setup
 
@@ -97,17 +113,18 @@ only the platform file atomically, and rereads it before reporting success.
 The interface is not a constraint on anyone who already has shell access as
 the target account.
 
-Open **SSH public keys and history** on the machine. For a previously
-enrolled managed SSH source with existing trusted host details, the first
-explicit preview uses the collection destination and saved host key to check
-the restricted entry. Otherwise, save the host, port, non-root account and
+Open **SSH public keys and ledger** on the machine. For a previously enrolled
+managed SSH source with existing trusted host details and no recorded binding,
+the first eligible assignment uses the collection destination and saved host
+key to check the restricted entry before sending. Otherwise, save the host,
+port, non-root account and
 host public key in the SSH panel. Obtain that key through an independent
 trusted channel, not from a discovery handshake alone. Saving those details
 performs the same pinned, read-only check. Wattline refuses an unsupported
 endpoint or a duplicate of the platform authorization in a checked file.
-No separate activation or attestation is needed. These checks and ordinary
-saves never send personnel public keys. Review the exact keys and then
-confirm to send them.
+No separate activation or attestation is needed. Saving target information
+only verifies the restricted entry. It does not send keys or backfill
+existing assignments.
 
 The shared key is not a separation boundary. Anyone holding it can use both
 protocols on a target with the combined entry without the Wattline UI. If
@@ -124,8 +141,12 @@ Place the configuration before earlier matching `Host` or `Include` settings,
 and inspect the effective values using `ssh -G -T <alias>`.
 See [OpenSSH client configuration](https://man.openbsd.org/ssh_config.5#DESCRIPTION).
 
-The people and machine views read the same ledger. Use the standalone history
-after the original machine and person have both been deleted. To confirm
+**Machines used** on a person and **People who used this machine** on a machine
+read the same durable writes. Each person and machine pair is listed once, even
+if multiple keys were written or the assignment was removed. The lists exclude
+pending and failed attempts, uncertain-only results, and manual-only access.
+They are not a live access list. Use the more detailed standalone ledger after
+the original machine and person have both been deleted. To confirm
 removal, work on the recorded host identity, account and fingerprint, and
 verify **both** platform and operator sources. If a prior delivery is uncertain,
 first verify the old writer has stopped on that host. A check only records

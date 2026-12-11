@@ -12,7 +12,7 @@
   const button = (label, data, value = '') => `<button class="control" type="button" data-${data}="${h(value)}">${tr(label)}</button>`;
   const canManage = () => state.snapshot.ssh_grants?.can_manage === true;
   const warnings = new Set(['target_ineligible','target_endpoint_unavailable','target_ambiguous','target_duplicate',
-    'no_enabled_keys','preview_stale','prior_target_requires_review','grant_in_flight','key_owned',
+    'prior_target_requires_review','grant_in_flight','grant_uncertain','key_owned',
     'key_duplicate','invalid_public_key','invalid_target','ledger_stale','writer_stop_required',
     'remote_verification_unavailable','target_verification_required','untrusted_management']);
   const showError = (node, err) => {
@@ -39,7 +39,7 @@
     context = found;
     body.replaceChildren();
     statusText.textContent = '';
-    byId('grant-title').textContent = t(found.person ? 'grant_person' : found.machine ? 'grant_machine' : 'grant_history');
+    byId('grant-title').textContent = t(found.keysOnly ? (canManage() ? 'grant_edit_keys' : 'grant_keys') : found.person ? 'grant_person' : found.machine ? 'grant_machine' : 'grant_history');
     if (!dialog.open) dialog.showModal();
     byId('grant-title').focus();
     void load();
@@ -53,30 +53,6 @@
     confirmDialog.showModal();
     byId('grant-confirm-title').focus();
   }
-  async function preview(machine, actionType, ids, label) {
-    const result = await request('/previews/'+encodeURIComponent(machine),'POST',{action:actionType,person_ids:ids});
-    const people = new Map(directoryPeople().map(person => [person.id, person.name]));
-    confirm('grant_preview', `<p class="grant-wrap">${h(endpoint(result.target))}<br>${h(result.target.host_fp)}</p>
-      <p>${tr('grant_preview_help')}</p>${actionType === 'assign'
-        ? `<p>${tr('assignees')} · ${h(result.person_ids.map(id => people.get(id) ?? id).join(', '))}</p>` : ''}
-      <ul>${result.keys.map(key => `<li class="grant-wrap">${h(people.get(key.person) ?? key.person)}<br>
-        <code>${h(key.fingerprint)}</code></li>`).join('')}</ul>`,label, async () => {
-      await request('/confirm','POST',{preview_id:result.preview_id});
-      snapshotRevision++;
-      await refresh();
-      if (assigneeDialog.open && actionType === 'assign') assigneeDialog.close();
-      if (dialog.open) await load();
-    });
-  }
-  byId('assignee-grant').addEventListener('click', async event => {
-    event.target.disabled = assigneeSave.disabled = true;
-    assigneeError.hidden = true;
-    try {
-      await preview(assigneeForm.dataset.machine,'assign',[...assigneeSelection],'grant_save');
-    } catch (err) { showError(assigneeError,err); }
-    finally { event.target.disabled = assigneeSave.disabled = false; }
-  });
-
   function keyForm(data) {
     const keys = data.keys.map(key => `<li class="grant-wrap"><code>${h(key.fingerprint)}</code>
       <p>${h(key.note)} · ${tr(key.disabled_at === null ? 'grant_key_on' : 'grant_key_off')}</p>
@@ -97,8 +73,8 @@
       ${sources.length>1 ? `<label><span>${tr('grant_source')}</span><select id="grant-source">
         ${sources.map(item=>`<option value="${h(item.id)}" ${source===item.id?'selected':''}>${h(item.name || item.label || item.id)}</option>`).join('')}</select></label>` : ''}
       <p>${tr(!data.eligible ? 'grant_error_target_ineligible'
-        : data.can_verify_on_preview ? 'grant_target_managed' : 'grant_target_help')}</p>
-      ${data.can_manage && data.eligible && !data.can_verify_on_preview ? `<form id="grant-target-form">
+        : data.can_verify_on_assignment ? 'grant_target_managed' : 'grant_target_help')}</p>
+      ${data.can_manage && data.eligible && !data.can_verify_on_assignment ? `<form id="grant-target-form">
         <label><span>${tr('grant_host')}</span><input name="host" value="${h(target.host)}" maxlength="128" required></label>
         <label><span>${tr('grant_port')}</span><input name="port" type="number" value="${h(target.port ?? 22)}" min="1" max="65535" required></label>
         <label><span>${tr('grant_account')}</span><input name="account" value="${h(target.account)}" maxlength="32" required></label>
@@ -106,13 +82,7 @@
         <button class="control" type="submit">${tr('grant_save_target')}</button>
       </form>` : ''}
       ${data.connection ? connection(data.connection) : ''}
-      ${data.can_manage && target.verified ? button('grant_forget_target','grant-forget-target') : ''}
-      ${data.can_manage && (data.writable || data.can_verify_on_preview) && machine.assigned_users?.length ? `<form id="grant-resend">
-        <fieldset class="assignee-options"><legend>${tr('grant_resend')}</legend>
-        ${machine.assigned_users.map(person=>`<label class="check-label"><input type="checkbox" name="person" value="${h(person.id)}">
-          <span>${h(person.name)}</span></label>`).join('')}</fieldset>
-        <button class="control" type="submit">${tr('grant_preview')}</button>
-      </form>` : ''}</section>`;
+      ${data.can_manage && target.verified ? button('grant_forget_target','grant-forget-target') : ''}</section>`;
   }
   function connection(data) {
     return `<details class="configuration-section"><summary>${tr('grant_connection')}</summary><p>${tr('grant_connection_help',{alias:data.alias})}</p>
@@ -142,15 +112,27 @@
       <div class="people-actions">${button('grant_refresh','grant-refresh')}
       ${data.next_before ? button('grant_older','grant-older',data.next_before) : ''}</div></section>`;
   }
+  function usagePath(found) {
+    return '/usage?'+(found.person ? 'person='+found.person.id : 'source='+encodeURIComponent(found.machine.id));
+  }
+  function usedList(found, usage) {
+    return `<section class="configuration-section" id="grant-used-section">
+      <h3>${tr(found.person ? 'grant_used_machines' : 'grant_used_people')}</h3>
+      <p>${tr('grant_usage_help')}</p>
+      ${usage.pairs.length ? '<ul>'+usage.pairs.map(pair =>
+        `<li class="grant-wrap">${h(found.person ? pair.machine_name : pair.person_name)}</li>`).join('')+'</ul>'
+        : '<p>'+tr('grant_no_history')+'</p>'}</section>`;
+  }
   async function load() {
     const found = context;
     const version = ++generation;
     clearTimeout(timer);
     error.hidden = true;
     try {
-      const [data, detail] = await Promise.all([request(collectionPath(found)),
+      const [data, detail, usage] = await Promise.all([found.keysOnly ? null : request(collectionPath(found)),
         found.person ? request('/keys/'+found.person.id) : found.machine
-          ? request('/targets/'+encodeURIComponent(found.source ?? found.machine.id)) : null]);
+          ? request('/targets/'+encodeURIComponent(found.source ?? found.machine.id)) : null,
+        !found.keysOnly && (found.person || found.machine) ? request(usagePath(found)) : null]);
       if (!dialog.open || version!==generation) return;
       found.data = data;
       found.detail = detail;
@@ -159,8 +141,9 @@
         `<form id="grant-history-search"><label><span>${tr('grant_search')}</span>
           <input type="search" name="query" value="${h(found.query)}" maxlength="160"></label>
           <button class="control" type="submit">${tr('grant_search_action')}</button></form>`)
+        + (usage ? usedList(found, usage) : '')
         + (found.person ? keyForm(detail) : detail ? targetForm(detail,found.machine,found.source ?? found.machine.id) : '')
-        + historyRows(data);
+        + (data ? historyRows(data) : '');
       scheduleHistory(found,version);
     } catch (err) { if (dialog.open && version===generation) showError(error,err); }
   }
@@ -174,10 +157,12 @@
         return;
       }
       try {
-        const data = await request(collectionPath(found));
+        const [data, usage] = await Promise.all([request(collectionPath(found)),
+          found.person || found.machine ? request(usagePath(found)) : null]);
         if (!dialog.open || version!==generation) return;
         if (!section.contains(document.activeElement) && !confirmDialog.open) {
           section.outerHTML = historyRows(data);
+          if (usage) byId('grant-used-section').outerHTML = usedList(found, usage);
           found.data = data;
         }
       } catch { /* Keep the current rows and let the refresh control report an error. */ }
@@ -200,9 +185,9 @@
   document.addEventListener('click', event => {
     const selected = event.target.closest('button');
     if (!selected) return;
-    if (selected.hasAttribute('data-grant-person')) {
-      const person = directoryPeople().find(item=>item.id===Number(selected.dataset.grantPerson));
-      if (person) open({person});
+    if (selected.hasAttribute('data-grant-person') || selected.hasAttribute('data-grant-keys')) {
+      const person = directoryPeople().find(item=>item.id===Number(selected.dataset.grantPerson ?? selected.dataset.grantKeys));
+      if (person) open({person, keysOnly:selected.hasAttribute('data-grant-keys')});
     } else if (selected.hasAttribute('data-grant-machine')) {
       const machine = state.snapshot.machines.find(item=>item.id===selected.dataset.grantMachine);
       if (machine) open({machine});
@@ -224,9 +209,6 @@
       } else if (form.id === 'grant-target-form') {
         await request('/targets/'+encodeURIComponent(context.source ?? context.machine.id),'PUT',{
           host:data.get('host'),port:Number(data.get('port')),account:data.get('account'),host_key:data.get('host_key')});
-      } else if (form.id === 'grant-resend') {
-        await preview(context.machine.id,'resend',data.getAll('person').map(Number),'grant_resend');
-        return;
       }
       await load();
     } catch (err) { showError(error,err); }
@@ -290,7 +272,58 @@
     } catch (err) { showError(error,err); }
     finally { selected.disabled = false; }
   });
+  const saveReports = new Map();
+  function saveStatus(channel,machine) {
+    const report = saveReports.get(channel);
+    return report && report.machine === machine ? report.text : '';
+  }
+  function paintSaveStatus(node) {
+    if (!node) return;
+    node.textContent = saveStatus(node.dataset.grantSaveStatus,node.dataset.grantMachineId);
+    node.hidden = !node.textContent;
+  }
+  function reportSave(channel, grants, machine) {
+    const token = {machine,text:''};
+    saveReports.set(channel,token);
+    const reports = grants.filter(Boolean);
+    const states = new Map();
+    for (const result of reports) {
+      if (result.jobs.length) states.set(result.request_id,{queued:result.jobs.length});
+    }
+    function paint() {
+      if (saveReports.get(channel)!==token) return;
+      const codes = [...new Set(reports.flatMap(result => result.problems))];
+      const counts = {};
+      for (const current of states.values()) for (const [key,count] of Object.entries(current))
+        counts[key] = (counts[key] ?? 0) + count;
+      const pending = (counts.queued ?? 0) + (counts.sending ?? 0);
+      const skipped = reports.reduce((sum,result) => sum + result.already_handled,0);
+      const parts = reports.length ? [t('grant_assignment_saved'),
+        ...(pending ? [t('grant_pending_count',{count:pending})] : []),
+        ...['written','external','failed','possible','cancelled'].filter(key => counts[key]).map(key =>
+          t('grant_status_count',{state:t('grant_state_'+key),count:counts[key]})),
+        ...(skipped ? [t('grant_skipped_count',{count:skipped})] : []),
+        ...codes.map(code => t(warnings.has(code) ? 'grant_error_'+code : 'grant_error'))] : [];
+      token.text = parts.join(' · ');
+      document.querySelectorAll(`[data-grant-save-status="${channel}"]`).forEach(paintSaveStatus);
+    }
+    async function poll(round) {
+      if (saveReports.get(channel)!==token) return;
+      const pending = [...states].filter(([,s]) => s.queued || s.sending);
+      if (!pending.length || round===90) return;
+      await Promise.allSettled(pending.map(async ([id]) => {
+        const result = await request('/requests/'+id);
+        if (Object.keys(result.states).length) states.set(id,result.states);
+      }));
+      paint();
+      if ([...states.values()].some(s=>s.queued || s.sending)) setTimeout(()=>void poll(round+1),1000);
+    }
+    paint();
+    if (states.size) setTimeout(()=>void poll(0),500);
+  }
+
   window.WattlineGrants = {
+    reportSave, paintSaveStatus,
     async removePerson(id) {
       try {
         // Fetch current history, including pagination, so the warning doesn't rely on a stale snapshot.

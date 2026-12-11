@@ -134,6 +134,7 @@
         <button type="button" class="control" data-edit-assignees data-i18n="configuration_edit_assignees">编辑使用者</button>
       </section>
     </fieldset>
+    <p data-grant-save-status="machine" role="status" hidden></p>
     <p id="machine-error" class="form-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button type="button" class="control danger-control configuration-remove" data-remove-machine data-i18n="remove_node" hidden>移除节点</button>
@@ -146,6 +147,7 @@
   <form id="assignee-form">
     <h2 id="assignee-title" data-i18n="assignees">使用者</h2>
     <p id="assignee-machine"></p>
+    <p id="assignee-ssh-help" data-i18n="grant_assignment_help" hidden></p>
     <label class="check-label"><input type="checkbox" id="assignee-shared"><span data-i18n="shared_user">共享</span></label>
     <label><span data-i18n="people_search">搜索人员</span><input id="assignee-search" type="search"></label>
     <div class="assignee-picker-head">
@@ -160,7 +162,6 @@
     <p id="assignee-error" class="form-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button id="assignee-cancel" type="button" class="control" data-i18n="cancel">取消</button>
-      <button id="assignee-grant" type="button" class="control" data-i18n="grant_save" hidden>保存并下发公钥</button>
       <button id="assignee-save" type="submit" class="control primary-control" data-i18n="save">保存</button>
     </div>
   </form>
@@ -188,7 +189,7 @@
   <p id="grant-status" role="status"></p>
   <p id="grant-error" class="form-error" role="alert" hidden></p>
   <div class="dialog-actions">
-    <button id="grant-close" type="button" class="control" data-i18n="close_people">关闭</button>
+    <button id="grant-close" type="button" class="control" data-i18n="grant_close">关闭</button>
   </div>
 </dialog>
 <dialog class="machine-dialog" id="grant-confirm-dialog" aria-labelledby="grant-confirm-title">

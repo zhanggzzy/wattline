@@ -49,7 +49,7 @@ def seed_account():
     return user,directory
 
 
-async def register_and_send(root, node, target, public_keys, platform):
+async def register_and_send(root, node, target, public_keys, platform, failed_key):
     cfg = Config(data_dir=root/'data',machines=(node,))
     monitor = Monitor(cfg)
     monitor.start_sampler = lambda _node: None
@@ -69,15 +69,17 @@ async def register_and_send(root, node, target, public_keys, platform):
             assert (row['public_key'],row['fingerprint']) == person_public_key(key)
             expected.add(row['fingerprint'])
         target_path = '/api/ssh-grants/targets/fixture'
-        preview_path = '/api/ssh-grants/previews/fixture'
-        preview_input = {'action':'resend','person_ids':[person]}
+        path = '/api/machines/fixture/assignees'
+        assignment = {'person_ids':[person]}
+        unassigned = {'person_ids':[]}
         pin = {name:target[name] for name in ('host','port','account','host_key')}
         assert (await request('GET',target_path))['can_manage']
         denied = await api.put(target_path,json=pin)
         assert denied.status_code == 409 and denied.json()['detail']['code'] == 'target_ineligible'
-        denied = await api.post(preview_path,json=preview_input)
-        assert denied.status_code == 409 and denied.json()['detail']['code'] == 'target_ineligible'
+        result = await request('PUT',path,assignment)
+        assert result['ssh_provisioning']['problems'] == ['target_ineligible']
         assert not platform.exists()
+        await request('PUT',path,unassigned)
         assert (await monitor.observe(monitor.machines[node.id]))['source_observation'].scope == 'host'
         denied = await api.put(target_path,json=dict(pin,host_key=public_keys[0]))
         assert denied.status_code == 409 and denied.json()['detail']['code'] == 'target_endpoint_unavailable'
@@ -85,23 +87,17 @@ async def register_and_send(root, node, target, public_keys, platform):
                                      base_url='http://127.0.0.1') as untrusted:
             denied = await untrusted.put(target_path,json=pin)
             assert denied.status_code == 403 and denied.json()['detail']['code'] == 'untrusted_management'
-            assert (await untrusted.post(preview_path,json=preview_input)).status_code == 403
-        await request('PUT','/api/machines/fixture/assignees',{'person_ids':[person]})
+            saved = (await untrusted.put(path,json=assignment)).raise_for_status().json()
+            assert saved['ssh_provisioning']['problems'] == ['untrusted_management']
+            assert saved['assigned_users'][0]['id'] == person
         assert (await request('GET','/api/ssh-grants/history'))['slots'] == []
         assert not platform.exists()
+        await request('PUT',path,unassigned)
         context = await request('GET',target_path)
-        assert context['can_verify_on_preview'] and context['target'] is None
-        preview = await request('POST',preview_path,preview_input)
-        assert {key['fingerprint'] for key in preview['keys']} == expected
-        assert not platform.exists()
-        assert (await request('GET',target_path))['writable']
-        assert (await request('GET','/api/ssh-grants/history'))['slots'] == []
-        confirmation = {'preview_id':preview['preview_id']}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app,client=('192.0.2.9',50100)),
-                                     base_url='http://127.0.0.1') as untrusted:
-            assert (await untrusted.post('/api/ssh-grants/confirm',json=confirmation)).status_code == 403
-        assert not platform.exists()
-        await request('POST','/api/ssh-grants/confirm',confirmation)
+        assert context['can_verify_on_assignment'] and context['target'] is None
+        assert (await api.post('/api/ssh-grants/confirm',json={})).status_code == 404
+        saved = await request('PUT',path,assignment)
+        assert len(saved['ssh_provisioning']['jobs']) == len(expected)
         async with asyncio.timeout(10):
             while True:
                 slots = (await request('GET',f'/api/ssh-grants/history?person={person}'))['slots']
@@ -111,9 +107,44 @@ async def register_and_send(root, node, target, public_keys, platform):
                 await asyncio.sleep(.05)
         assert {row['fingerprint'] for row in slots} == expected
         assert (await request('GET','/api/ssh-grants/history?source=fixture'))['slots'] == slots
+        original = platform.read_bytes()
+        assert (await request('GET',target_path))['writable']
+        assert 'ssh_provisioning' not in (await request('PUT',path,assignment))
+        assert 'ssh_provisioning' not in (await request('PUT',path,unassigned))
+        assert platform.read_bytes() == original
+        assert (await request('PUT',path,assignment))['ssh_provisioning']['already_handled'] == len(expected)
+        assert (await request('GET','/api/ssh-grants/history?source=fixture'))['slots'] == slots
+        used = (await request('GET','/api/ssh-grants/usage?source=fixture'))['pairs']
+        assert len(used) == 1 and used[0]['person_id'] == person
+        assert (await request('GET',f'/api/ssh-grants/usage?person={person}'))['pairs'] == used
+        assert platform.read_bytes() == original
         for row in slots:
             observed = await request('POST',f"/api/ssh-grants/history/{row['id']}/inspect",{'version':row['version']})
             assert json.loads(observed['evidence']) == {'state':'observed','platform':True,'external':False}
+
+        failure = (await request('POST','/api/people',{'name':'Failed fixture'}))['id']
+        await request('POST',f'/api/ssh-grants/keys/{failure}',{'public_key':failed_key})
+        manual = platform.parent/'authorized_keys'
+        before_manual = manual.read_bytes()
+        try:
+            manual.write_bytes(before_manual+b'invalid-line-fixture\n')
+            machine = (await request('GET','/api/snapshot'))['machines'][0]
+            canvas = await request('POST','/api/allocations/batch',{'edits':[
+                {'id':'fixture','expected_resource_revision':machine['resource_revision'],'person_ids':[person,failure]},
+            ]})
+            record = canvas['resources'][0]
+            assert record['person_ids'] == [person,failure]
+            request_id = record['ssh_provisioning']['request_id']
+            async with asyncio.timeout(10):
+                while True:
+                    state = (await request('GET','/api/ssh-grants/requests/'+request_id))['states']
+                    if state == {'failed':1}:
+                        break
+                    await asyncio.sleep(.05)
+            assert platform.read_bytes() == original
+            assert (await request('GET',f'/api/ssh-grants/usage?person={failure}'))['pairs'] == []
+        finally:
+            manual.write_bytes(before_manual)
 
 
 async def exercise(root, restricted, directory, account, port):
@@ -265,7 +296,7 @@ AllowUsers {ACCOUNT}
             managed.private = identity
             assert login(rsa,'id -un').returncode != 0
             assert login(ecdsa,'id -un').returncode != 0
-            await register_and_send(root,node,target,(rsa_public,ec_public,receive_public),platform)
+            await register_and_send(root,node,target,(rsa_public,ec_public,receive_public),platform,second_public)
             old_platform = platform.read_bytes()
             # Suppress the success receipt only after the real restricted helper ran.
             # A later fresh read confirms the earlier authorized_keys replacement happened.
@@ -297,9 +328,10 @@ AllowUsers {ACCOUNT}
             print('PASS: one platform key entry, duplicate refused, pinned identity/one-shot/reused collection, no shell or remote forwarding')
             print('PASS: nondefault port, verified host and shared identity, restricted command, real grant login,'
                   ' external options and coexistence, malformed source, read-only absence, path checks, and lost receipt after real write')
-            print('PASS: default management and first-preview route check with no target PUT or person-key write before confirmation;'
-                  ' ineligible source, wrong host pin, and untrusted entry denied without writes')
-            print(f'PASS: API registration, exact preview, real worker and bilateral ledger, mixed-key read-back,'
+            print('PASS: on first trusted assignment, managed endpoint checked and queued without target PUT or preview;'
+                  ' ineligible source, wrong host pin and untrusted entry did not write')
+            print('PASS: repeated save/re-add did not queue or rewrite, removal kept file, canvas failure kept assignment and added no usage')
+            print(f'PASS: API registration, automatic dispatch, real worker and bilateral usage, mixed-key read-back,'
                   f' signed login ({signature}, ECDSA, Ed25519), and unchanged sshd policy (no ssh-rsa)')
         finally:
             server.terminate()

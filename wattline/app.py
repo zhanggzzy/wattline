@@ -139,8 +139,8 @@ def create_app(config, *, monitor=None):
             try:
                 grants = await offload(service.ssh_grants.store.summary)
                 trusted = grant_access(request)
-                if trusted or grants[2]:
-                    grant_snapshot(snapshot,grants,trusted)
+                if trusted or grants[1]:
+                    grant_snapshot(snapshot,grants,trusted,service.ssh_grants.usage_projection())
             except (OSError, sqlite3.Error):
                 pass
         if config.ssh_login_feeds:
@@ -202,9 +202,9 @@ def create_app(config, *, monitor=None):
             raise HTTPException(503, 'people_save_failed') from error
 
     @app.put('/api/machines/{machine}/assignees', dependencies=[Depends(same_origin_json)])
-    async def configure_assignees(machine: str, body: MachineAssignees):
+    async def configure_assignees(request: Request, machine: str, body: MachineAssignees):
         try:
-            return await service.configure_assignees(machine, body.person_ids, body.mode == 'shared')
+            return await service.configure_assignees(machine, body.person_ids, body.mode == 'shared', trusted=grant_access(request))
         except KeyError as error:
             raise HTTPException(404, 'assignee_machine_missing') from error
         except CollectionError as error:
@@ -403,9 +403,9 @@ def create_app(config, *, monitor=None):
             raise HTTPException(503, 'historical_metrics_unavailable') from error
 
     @app.post('/api/allocations/batch', dependencies=[Depends(same_origin_json)])
-    async def allocate(batch: AllocationBatch):
+    async def allocate(request: Request, batch: AllocationBatch):
         try:
-            return await service.allocate(batch)
+            return await service.allocate(batch, trusted=grant_access(request))
         except AllocationConflict as error:
             raise HTTPException(409,{'code':'allocation_conflict','items':error.items}) from error
         except AllocationReference as error:

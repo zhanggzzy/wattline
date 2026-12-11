@@ -141,7 +141,7 @@ def _exists(db, table, ids):
     return db.execute(f'SELECT count(*) FROM {table} WHERE id IN ({slots})',tuple(ids)).fetchone()[0] == len(ids)
 
 
-def save_batch(history, targets, edits, at):
+def save_batch(history, targets, edits, at, provision=None):
     with history.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         conflicts, ready = [], []
@@ -167,6 +167,7 @@ def save_batch(history, targets, edits, at):
             ready.append((edit,keys,fields,current,sources))
         if conflicts:
             raise AllocationConflict(conflicts)
+        grants = {}
         for edit,keys,fields,current,sources in ready:
             people, shared = edit.person_ids, edit.shared
             if 'shared' not in fields:
@@ -183,7 +184,10 @@ def save_batch(history, targets, edits, at):
                     raise AllocationReference(code,edit.id)
             scope = {'via':'canvas','batch':batch}
             if fields & {'person_ids','shared'}:
-                apply_resource_assignees(db,keys[0],people,shared,at,**scope)
+                changed = apply_resource_assignees(db,keys[0],people,shared,at,**scope)
+                if changed and provision and keys[0].startswith('compute:'):
+                    grants[edit.id] = provision(db, edit.id, keys[0].split(':',1)[1],
+                                               current['person_ids'], () if shared else people)
             for index,(key,source) in enumerate(sources):
                 if 'room_id' in fields:
                     apply_resource_room(db,key,edit.room_id,at,**scope)
@@ -193,7 +197,12 @@ def save_batch(history, targets, edits, at):
                 if 'task_ids' in fields:
                     selected = set(edit.task_ids) if index == 0 else set(source['task_ids']) & set(edit.task_ids)
                     apply_resource_tasks(db,key,selected,at,**scope)
-        return [allocation_state(db,edit.id,targets[edit.id]) for edit in edits]
+        result = [allocation_state(db,edit.id,targets[edit.id]) for edit in edits]
+        for record, _ in result:
+            grant = grants.get(record['id'])
+            if grant:
+                record['ssh_provisioning'] = grant
+        return result
 
 
 def task_view(db,id):

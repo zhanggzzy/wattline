@@ -105,14 +105,15 @@ class SSHGrants:
     async def execute(self, job):
         from .service import wait_for_work
 
-        result, external = 'possible', False
+        result, external = 'cancelled', False
         try:
-            async with self.monitor.settings_lock:
-                await self.sync()
-                valid = await self.monitor.write(self.store.still_authorized, job['job'])
-            if valid:
+            if await self.authorize_dispatch(job):
+                result = 'possible'
                 response = await self.ssh(self.monitor, job['target'], key=job['key'], marker=job['marker'])
                 result, external = response['state'], response.get('external', False)
+        except GrantError:
+            # First-use verification never transmits a person key.
+            result = 'failed'
         finally:
             # Transport cancellation reaps the child before this transaction. A lost
             # writer remains possibly active on the remote side.
@@ -126,6 +127,33 @@ class SSHGrants:
                     if asyncio.current_task().cancelling():
                         raise
                     await asyncio.sleep(1)
+
+    async def authorize_dispatch(self, job):
+        monitor = self.monitor
+        async with monitor.settings_lock:
+            await self.sync()
+            check = await monitor.write(self.store.dispatch_check, job['job'])
+            if not check:
+                return False
+            source, epoch = check['source'], check['verify_epoch']
+            target = job['target']
+            endpoint = tuple(target[k] for k in ('host','port','account','host_key','host_fp'))
+            if check['managed'] and self.managed_endpoint(source) != endpoint:
+                raise GrantError('target_verification_required')
+            if epoch is None:
+                return True
+        await self.verify_endpoint(endpoint)
+        async with monitor.settings_lock:
+            await self.sync()
+            check = await monitor.write(self.store.dispatch_check, job['job'])
+            if check is None:
+                return False
+            if self.managed_endpoint(source) != endpoint:
+                raise GrantError('target_verification_required')
+            if check['verify_epoch'] is not None:
+                await monitor.write(self.store.set_target, source, endpoint, epoch)
+                check = await monitor.write(self.store.dispatch_check, job['job'])
+            return bool(check and check['verify_epoch'] is None)
 
     async def mutate(self, method, *args, target=False):
         async with self.monitor.settings_lock:
@@ -151,12 +179,30 @@ class SSHGrants:
             return None
         return None
 
+    def usage_projection(self):
+        monitor = self.monitor
+        return {node.history_key:(primary,monitor.aliases.get(nodes[0].history_key) or monitor.default_name(nodes[0]))
+                for primary,nodes in monitor.machine_roster().items() for node in nodes}
+
+    def assignment_callback(self, sources, trusted):
+        monitor = self.monitor
+        inputs = {}
+        for source in sources:
+            node = monitor.machines[source]
+            name = monitor.aliases.get(node.history_key) or monitor.default_name(node)
+            inputs[source] = (name, self.managed_endpoint(source) if trusted else None)
+
+        def queue(db, source, identity, previous, proposed):
+            name, endpoint = inputs[source]
+            return self.store.assignment_saved(db,source,identity,previous,proposed,name,trusted,endpoint)
+        return queue
+
     async def context(self, source):
         monitor = self.monitor
         async with monitor.settings_lock:
             await self.sync()
             result = await monitor.write(self.store.context, source)
-            result['can_verify_on_preview'] = (result['eligible'] and result['target'] is None
+            result['can_verify_on_assignment'] = (result['eligible'] and result['target'] is None
                                                and self.managed_endpoint(source) is not None)
             return result
 
@@ -179,47 +225,6 @@ class SSHGrants:
         evidence = await self.ssh(monitor,target,fingerprint=fingerprint,verify_endpoint=True)
         if evidence['state'] != 'observed' or not evidence.get('external') or evidence.get('platform'):
             raise GrantError('target_endpoint_unavailable')
-
-    async def preview(self, source, action, people):
-        monitor = self.monitor
-        async with monitor.settings_lock:
-            await self.sync()
-            try:
-                return await monitor.write(self.store.preview, source, action, people)
-            except GrantError as error:
-                if error.code != 'target_verification_required':
-                    raise
-                epoch = await monitor.write(self.store.candidate_epoch, source)
-                # Do not replace, re-trust or silently restore a recorded binding.
-                endpoint = self.managed_endpoint(source) if epoch[2] is None else None
-                if endpoint is None:
-                    raise
-        await self.verify_endpoint(endpoint)
-        async with monitor.settings_lock:
-            await self.sync()
-            if self.managed_endpoint(source) != endpoint:
-                raise GrantError('target_verification_required')
-            await monitor.write(self.store.set_target, source, endpoint, epoch)
-            return await monitor.write(self.store.preview, source, action, people)
-
-    async def confirm(self, token):
-        from .service import wait_for_work
-
-        monitor = self.monitor
-        async with monitor.settings_lock:
-            await self.sync()
-
-            async def save():
-                labels = {node.id:monitor.aliases.get(node.history_key) or monitor.default_name(node)
-                          for node in monitor.machines.values()}
-                result = await monitor.write(self.store.confirm, token, labels)
-                if result.pop('assignment_changed'):
-                    monitor.set_users(result['identity'], tuple(result['person_ids']), False)
-                result.pop('identity')
-                self.wake.set()
-                return result
-
-            return await wait_for_work(asyncio.create_task(save()))
 
     async def verify(self, id, version):
         # The read is tied to a ledger version, not to the live target. Old

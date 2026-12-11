@@ -9,7 +9,7 @@ import sqlite3
 from .allocations import apply_resource_tasks
 from .assignment_history import (
     apply_resource_assignees, apply_resource_clusters, apply_resource_room, cluster_state, now_ms, record_change,
-    refresh_person_history,
+    assignment_state, refresh_person_history,
 )
 from .config import INHERITABLE_MACHINE_FIELDS
 from .groups import GROUP_BUCKET_MS, compute_key, storage_key, unlink_resource
@@ -119,11 +119,14 @@ class History:
             refresh_person_history(db, person, self.clock())
             db.execute('DELETE FROM people WHERE id=?', (person,))
 
-    def save_assignees(self, identity, people, shared=False, storage=False):
+    def save_assignees(self, identity, people, shared=False, storage=False, provision=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             key = storage_key(identity) if storage else compute_key(identity)
-            apply_resource_assignees(db,key,people,shared,self.clock())
+            previous = assignment_state(db, identity)['person_ids'] if provision else ()
+            changed = apply_resource_assignees(db,key,people,shared,self.clock())
+            if changed and provision:
+                return provision(db, identity, previous, () if shared else people)
 
     def load_resources(self):
         with self.connect(read=True) as db:

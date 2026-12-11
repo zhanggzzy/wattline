@@ -481,7 +481,7 @@ class Monitor:
         else:
             self.shared_users.discard(key)
 
-    async def configure_assignees(self, id, people, shared=False, *, storage=False):
+    async def configure_assignees(self, id, people, shared=False, *, storage=False, trusted=False):
         async with self.settings_lock:
             if not self.registry_loaded:
                 raise OSError('机器配置暂不可读')
@@ -489,10 +489,23 @@ class Monitor:
             key = id if storage else target.history_key
             self.validate_people(people)
 
+            provision = None
+            if not storage:
+                if trusted:
+                    await self.ssh_grants.sync()
+                callback = self.ssh_grants.assignment_callback((id,), trusted)
+                def provision(db, identity, previous, proposed):
+                    return callback(db, id, identity, previous, proposed)
+
             async def save():
-                await self.write(self.history.save_assignees, key, people, shared, storage)
+                grants = await self.write(self.history.save_assignees, key, people, shared, storage, provision)
                 self.set_users(key, people, shared)
-                return self.storage_view(id, self.clock()) if storage else self.machine_view(target, self.clock())
+                result = self.storage_view(id, self.clock()) if storage else self.machine_view(target, self.clock())
+                if grants:
+                    if grants['jobs']:
+                        self.ssh_grants.wake.set()
+                    result['ssh_provisioning'] = grants
+                return result
 
             return await wait_for_work(asyncio.create_task(save()))
 
@@ -1583,14 +1596,22 @@ class Monitor:
             raise OSError('registry_unavailable')
         return await offload(read_tasks,self.history)
 
-    async def allocate(self, batch):
+    async def allocate(self, batch, *, trusted=False):
         async with self.settings_lock:
             if not self.registry_loaded:
                 raise OSError('registry_unavailable')
             targets = self.allocation_targets()
+            compute = [edit.id for edit in batch.edits
+                       if targets.get(edit.id, ('',))[0].startswith('compute:')
+                       and edit.model_fields_set & {'person_ids','shared'}]
+            if compute and trusted:
+                await self.ssh_grants.sync()
+            provision = self.ssh_grants.assignment_callback(compute, trusted) if compute else None
 
             async def save():
-                changed = await self.write(save_batch,self.history,targets,batch.edits,self.clock())
+                changed = await self.write(save_batch,self.history,targets,batch.edits,self.clock(),provision)
+                if any(record.get('ssh_provisioning', {}).get('jobs') for record, _ in changed):
+                    self.ssh_grants.wake.set()
                 for _,sources in changed:
                     for key,record in sources:
                         self.set_users(key.split(':',1)[1],tuple(record['person_ids']),record['shared'])

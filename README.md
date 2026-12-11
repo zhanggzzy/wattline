@@ -55,10 +55,11 @@ corresponding public key from the target account yourself. The managed public
 key is `data_dir/ssh/id_ed25519.pub`.
 
 For verified Linux targets that also provision people’s SSH keys, collection
-and explicit provisioning use this same platform key. Open SSH management
-directly from the machine, with no feature flag or verification checkbox.
-Wattline checks the trusted host and restricted entry before the first grant
-and sends only keys confirmed in a preview. See
+and provisioning use this same platform key. Register one or more public keys
+in the people list or person detail. Saving new assignees from machine detail
+or submitting them on the allocation canvas queues their enabled keys from a
+trusted management entry. Removing an assignee does not revoke SSH access.
+The bilateral usage lists show verified Wattline writes, not current access. See
 [person SSH grants](docs/person-ssh-grants.md) for setup and target trust.
 
 The example configuration starts with an empty machine list. Machine settings and monitoring samples are stored under the configured data directory. Relative paths are resolved from the JSON configuration file.

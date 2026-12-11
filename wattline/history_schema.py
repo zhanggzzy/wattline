@@ -9,10 +9,10 @@ from .groups import GROUP_SCHEMA
 from .resources import RESOURCE_SCHEMA
 
 
-from .ssh_grant_schema import GRANT_INDEXES, GRANT_SCHEMA, GRANT_TABLES
+from .ssh_grant_schema import GRANT_INDEXES, GRANT_REQUEST_INDEX, GRANT_SCHEMA, GRANT_TABLES
 
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 LAST_PRE_GRANT_SCHEMA = 16
 GPU_DESCRIPTOR_FIELDS = ('index','name','bus_id','memory_total_mib')
 GPU_SAMPLE_FIELDS = ('utilization_percent','memory_used_mib','temperature_c','power_w',
@@ -96,6 +96,10 @@ def verify_schema_invariants(db, version):
     if version >= 18:
         tables.update(GRANT_TABLES)
         indexes.update(GRANT_INDEXES)
+        if version == 18:
+            tables.add('ssh_grant_previews')
+        else:
+            indexes.add('ssh_grant_job_request')
     required = {('table', name) for name in tables} | {('index', name) for name in indexes}
     missing = required - objects
     if missing:
@@ -134,6 +138,12 @@ def prepare_schema(db, clock=now_ms):
     version = db.execute('PRAGMA user_version').fetchone()[0]
     verify_schema_invariants(db, version)
     if version == SCHEMA_VERSION:
+        return
+    if version == 18:
+        db.execute('DROP TABLE ssh_grant_previews')
+        db.execute(GRANT_REQUEST_INDEX)
+        verify_schema_invariants(db, SCHEMA_VERSION)
+        db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
         return
     if version != 0 and not 2 <= version <= LAST_PRE_GRANT_SCHEMA:
         raise IncompatibleSchema('监控历史库版本不受支持')

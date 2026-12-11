@@ -225,6 +225,7 @@ function allocationPage() {
       <section id="allocation-inspector" class="allocation-inspector"></section>
     </aside>
     <p id="allocation-status" role="status" class="allocation-status"></p>
+    <p data-grant-save-status="canvas" role="status" class="allocation-status" hidden></p>
     <footer id="allocation-draft" class="panel allocation-draft"></footer>
   </section>`;
 }
@@ -319,6 +320,7 @@ function paintAllocation(keep=false) {
   byId('allocation-inspector').innerHTML = allocationInspector();
   byId('allocation-draft').innerHTML = allocationDraftBar();
   byId('allocation-status').textContent = allocation.message;
+  window.WattlineGrants?.paintSaveStatus(document.querySelector('[data-grant-save-status="canvas"]'));
   positionAllocation();
   if (focus && !focus.isConnected) {
     const same = focusId && byId(focusId);
@@ -396,8 +398,12 @@ function allocationDraftBar() {
     const fields = Object.keys(allocationEdits(draft.base,draft.value)).map(allocationFieldName);
     return escape(name)+' · '+fields.join(' / ');
   }).join('　');
+  const changesComputeAssignees = items.some(([id,draft]) =>
+    allocationRows().some(row=>row.id===id && row.mode==='ssh' && !windowsHost(row))
+    && ('person_ids' in allocationEdits(draft.base,draft.value)));
   return `<div><strong>${items.length ? t('allocation_draft_count',{count:items.length}) : t('allocation_no_draft')}</strong>
-    ${summary ? `<p>${summary}</p>` : ''}</div><div class="allocation-actions">
+    ${summary ? `<p>${summary}</p>` : ''}
+    ${changesComputeAssignees ? `<p>${t('grant_assignment_help')}</p>` : ''}</div><div class="allocation-actions">
     ${allocationButton('allocation-undo','allocation_undo',allocation.undo.length && !allocation.saving ? '' : 'disabled')}
     ${allocationButton('allocation-redo','allocation_redo',allocation.redo.length && !allocation.saving ? '' : 'disabled')}
     ${allocationButton('allocation-discard','allocation_discard',items.length && !allocation.saving ? '' : 'disabled')}
@@ -649,6 +655,7 @@ async function saveAllocationDraft() {
     allocation.undo = allocation.redo = [];
     allocationMessage('allocation_saved');
     try { await refreshWorkspace(); } catch { allocationMessage('allocation_saved_refresh'); }
+    window.WattlineGrants.reportSave('canvas',(data.resources ?? []).map(row => row.ssh_provisioning));
   } catch (error) {
     allocationMessage(error.name === 'TimeoutError' ? 'assignment_timeout' : 'allocation_unavailable');
   } finally {
